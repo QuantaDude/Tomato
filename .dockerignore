@@ -1,0 +1,9 @@
+.git
+.env
+.env.*.local
+!.env.example
+coverage.out
+coverage.html
+bin/
+dist/
+*.log
