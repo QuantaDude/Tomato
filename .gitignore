@@ -1,6 +1,12 @@
-coverage.out
-coverage.html
+.env
+.env.*.local
+!.env.example
 bin/
 dist/
+coverage.out
+coverage.html
 *.log
-.env
+.idea/
+.vscode/
+.DS_Store
+

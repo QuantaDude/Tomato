@@ -1,0 +1,275 @@
+openapi: 3.1.0
+info:
+  title: Tomato API
+  version: 0.1.0
+  description: Order dispatch and live rider tracking backend. implementation is in progress.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      security: []
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Process is alive
+  /readyz:
+    get:
+      security: []
+      summary: Readiness probe
+      responses:
+        '200': { description: Dependencies are reachable }
+        '503': { description: A dependency is unavailable }
+  /docs:
+    get:
+      security: []
+      summary: Swagger UI
+      responses:
+        '200': { description: Interactive API documentation }
+  /openapi.yaml:
+    get:
+      security: []
+      summary: OpenAPI document
+      responses:
+        '200': { description: OpenAPI YAML }
+  /api/orders:
+    post:
+      summary: Create an order (idempotent)
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, items]
+              properties:
+                restaurant_id: { type: string, format: uuid }
+                items: { type: array, items: { type: object } }
+      responses:
+        '201': { description: Order created }
+        '409': { description: Idempotency conflict }
+  /api/orders/{id}/status:
+    post:
+      summary: Transition an order through its state machine
+      parameters:
+        - $ref: '#/components/parameters/OrderID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+      responses:
+        '200': { description: Status updated }
+        '409': { description: Illegal transition }
+  /api/orders/{id}:
+    get:
+      summary: Get an order
+      parameters:
+        - $ref: '#/components/parameters/OrderID'
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+  /api/orders/{id}/track:
+    get:
+      summary: Subscribe to live order updates using Server-Sent Events
+      parameters:
+        - $ref: '#/components/parameters/OrderID'
+      responses:
+        '200':
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+  /api/riders/{id}/location:
+    post:
+      summary: Ingest a rider location ping
+      parameters:
+        - $ref: '#/components/parameters/RiderID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+                recorded_at: { type: string, format: date-time }
+      responses:
+        '202': { description: Location accepted }
+  /api/riders/{id}/offers:
+    get:
+      summary: List a rider's pending offers
+      parameters:
+        - $ref: '#/components/parameters/RiderID'
+      responses:
+        '200':
+          description: Rider offers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offers]
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      required: [offer_id, order_id]
+                      properties:
+                        offer_id: { type: string, format: uuid }
+                        order_id: { type: string, format: uuid }
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      summary: Accept a dispatch offer
+      parameters:
+        - $ref: '#/components/parameters/RiderID'
+        - name: offerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Offer accepted }
+        '409': { description: Offer expired or capacity unavailable }
+  /api/payments/webhook:
+    post:
+      security: []
+      summary: Receive a signed payment webhook
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema: { type: string, example: 't=1730000000,v1=<hex-hmac>' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: { type: string }
+                type: { const: payment.succeeded }
+                data:
+                  type: object
+                  required: [order_id, amount]
+                  properties:
+                    order_id: { type: string, format: uuid }
+                    amount: { type: number }
+      responses:
+        '200': { description: Webhook accepted or already processed }
+        '400': { description: Invalid signature or body }
+  /api/support/ask:
+    post:
+      summary: Ask an order support question grounded in live order data
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, question]
+              properties:
+                order_id: { type: string, format: uuid }
+                question: { type: string }
+      responses:
+        '200': { description: Grounded answer }
+  /api/eval/actors:
+    post:
+      security: []
+      summary: Evaluation-only actor provisioning, enabled by EVAL_ENABLED
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [riders, restaurants, customers, near, rider_capacity]
+              properties:
+                riders: { type: integer, minimum: 0 }
+                restaurants: { type: integer, minimum: 0 }
+                customers: { type: integer, minimum: 0 }
+                near:
+                  type: object
+                  required: [lat, lng]
+                  properties:
+                    lat: { type: number }
+                    lng: { type: number }
+                rider_capacity: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Provisioned actors and JWTs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [riders, restaurants, customers]
+                properties:
+                  riders:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, token, capacity]
+                      properties:
+                        id: { type: string, format: uuid }
+                        token: { type: string }
+                        capacity: { type: integer }
+                  restaurants:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, token]
+                      properties:
+                        id: { type: string, format: uuid }
+                        token: { type: string }
+                  customers:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, token]
+                      properties:
+                        id: { type: string, format: uuid }
+                        token: { type: string }
+        '404': { description: Evaluation hooks disabled }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    OrderID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RiderID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+        total: { type: number, minimum: 0 }
+
+
