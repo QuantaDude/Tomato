@@ -49,19 +49,19 @@ api/openapi.yaml     embedded and served at /docs
 
 | Table | Key columns | Guarantees |
 |---|---|---|
-| `users` | id, role, name, lat, lng | role is customer, restaurant, rider or admin |
-| `riders` | user_id, capacity, active, reserved | `CHECK (active >= 0 AND reserved >= 0 AND active + reserved <= capacity)` |
-| `orders` | id, customer_id, restaurant_id, rider_id, status, payment_status, total, drop_lat, drop_lng, promised_at | one `rider_id` column, so one rider |
+| `users` | id, email, password_hash, role | role is customer, restaurant, rider or admin |
+| `customers`, `restaurants` | id (= `users.id`), name, lat, lng | restaurant location is required for dispatch |
+| `riders` | id (= `users.id`), capacity, active_orders, reserved_orders, is_available | `CHECK (active_orders + reserved_orders <= capacity)` |
+| `orders` | id, customer_id, restaurant_id, assigned_rider_id, idempotency_key, request_hash, status, payment_status, items, total, delivery_lat/lng, promised_at, ready_at | `UNIQUE (customer_id, idempotency_key)`, one `assigned_rider_id`, and `CHECK`s that block a rider before READY and acceptance before payment |
 | `offers` | id, order_id, rider_id, status, expires_at | partial unique index, below |
-| `order_events` | id, order_id, type, actor_id, at, meta | audit trail for support and delay reasons |
-| `idempotency_keys` | customer_id, key, request_hash, order_id | `UNIQUE (customer_id, key)` |
-| `payment_events` | event_id, order_id, amount, received_at | `event_id` is the primary key |
+| `order_events` | id, order_id, event_type, actor_id, payload, created_at | audit trail for support and delay reasons |
+| `payment_events` | id, provider_event_id, order_id, amount, payload_hash | `provider_event_id` is `UNIQUE` |
 
 ```sql
-CREATE UNIQUE INDEX one_live_offer_per_order
+CREATE UNIQUE INDEX offers_one_live_per_order_idx
   ON offers (order_id) WHERE status IN ('PENDING','ACCEPTED');
-CREATE INDEX pending_offers_by_rider
-  ON offers (rider_id) WHERE status = 'PENDING';
+CREATE INDEX offers_rider_status_idx
+  ON offers (rider_id, status, created_at DESC);
 ```
 
 `reserved` counts pending offers and `active` counts accepted, undelivered orders. Money is an integer in the smallest unit.
