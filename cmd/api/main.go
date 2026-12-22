@@ -84,7 +84,7 @@ func main() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
-			logger.Error("HTTP server shutdown failed", err)
+			logger.Error("HTTP server shutdown failed", "error", err)
 		}
 	}
 }
