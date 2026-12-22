@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/quantadude/tomato/internal/config"
+	"github.com/quantadude/tomato/internal/httpapi"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 )
@@ -47,4 +52,39 @@ func main() {
 	}
 	defer redisClient.Close()
 	cancelStartup()
+
+	api := httpapi.New_Server(httpapi.Dependencies{
+		DB:          db,
+		Redis:       redisClient,
+		EvalEnabled: cfg.EvalEnabled,
+	})
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info("API listening", "addr", cfg.HTTPAddr)
+		serverErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("HTTP server failed", "error", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			logger.Error("HTTP server shutdown failed", err)
+		}
+	}
 }
