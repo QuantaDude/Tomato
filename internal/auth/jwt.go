@@ -24,14 +24,14 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-func Issue_Token(secret []byte, subject string, role Role, ttl time.Duration) (string, error) {
+func IssueToken(secret []byte, subject string, role Role, ttl time.Duration) (string, error) {
 	if len(secret) < 32 {
 		return "", errors.New("JWT secret must be at least 32 bytes")
 	}
 	if subject == "" {
 		return "", errors.New("JWT subject must not be empty")
 	}
-	if !valid_Role(role) {
+	if !validRole(role) {
 		return "", fmt.Errorf("unsupported role %q", role)
 	}
 	if ttl <= 0 {
@@ -52,7 +52,7 @@ func Issue_Token(secret []byte, subject string, role Role, ttl time.Duration) (s
 	return token.SignedString(secret)
 }
 
-func Parse_Token(secret []byte, raw string) (*Claims, error) {
+func ParseToken(secret []byte, raw string) (*Claims, error) {
 	if len(secret) < 32 {
 		return nil, errors.New("JWT secret must be at least 32 bytes")
 	}
@@ -64,15 +64,15 @@ func Parse_Token(secret []byte, raw string) (*Claims, error) {
 		return secret, nil
 	}, jwt.WithIssuer(issuer), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
 	if err != nil {
-		return nil, fmt.Errorf("Parse JWT: %w", err)
+		return nil, fmt.Errorf("parse JWT: %w", err)
 	}
-	if !token.Valid || !valid_Role(claims.Role) || claims.Subject == "" {
+	if !token.Valid || !validRole(claims.Role) || claims.Subject == "" {
 		return nil, errors.New("invalid JWT claims")
 	}
 	return claims, nil
 }
 
-func valid_Role(role Role) bool {
+func validRole(role Role) bool {
 	switch role {
 	case RoleCustomer, RoleRestaurant, RoleRider, RoleAdmin:
 		return true
