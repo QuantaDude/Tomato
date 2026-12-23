@@ -27,10 +27,18 @@ type orderItemRequest struct {
 	Price json.Number `json:"price"`
 }
 
+// dropRequest keeps latitude and longitude as pointers so "absent" and the
+// explicit zero stay distinguishable: a half-filled drop is a client error,
+// never a silent (0, 0) delivery location.
+type dropRequest struct {
+	Lat *float64 `json:"lat"`
+	Lng *float64 `json:"lng"`
+}
+
 type orderCreateRequest struct {
 	RestaurantID string             `json:"restaurant_id"`
 	Items        []orderItemRequest `json:"items"`
-	Drop         *orders.Drop       `json:"drop"`
+	Drop         *dropRequest       `json:"drop"`
 }
 
 func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
@@ -124,9 +132,18 @@ func (s *Server) validateCreateRequest(req orderCreateRequest) (*orders.CreateIn
 		}
 		items = append(items, orders.Item{Name: name, Qty: item.Qty, Price: price})
 	}
-	if req.Drop != nil &&
-		(req.Drop.Lat < -90 || req.Drop.Lat > 90 || req.Drop.Lng < -180 || req.Drop.Lng > 180) {
-		fields = append(fields, "drop")
+	// a drop must carry both coordinates in range; an omitted drop keeps the
+	// "use the customer's registered location" contract
+	var drop *orders.Drop
+	if req.Drop != nil {
+		if req.Drop.Lat == nil || req.Drop.Lng == nil {
+			fields = append(fields, "drop")
+		} else if *req.Drop.Lat < -90 || *req.Drop.Lat > 90 ||
+			*req.Drop.Lng < -180 || *req.Drop.Lng > 180 {
+			fields = append(fields, "drop")
+		} else {
+			drop = &orders.Drop{Lat: *req.Drop.Lat, Lng: *req.Drop.Lng}
+		}
 	}
 	if len(fields) > 0 {
 		return nil, fields
@@ -134,7 +151,7 @@ func (s *Server) validateCreateRequest(req orderCreateRequest) (*orders.CreateIn
 	return &orders.CreateInput{
 		RestaurantID: restaurantID,
 		Items:        items,
-		Drop:         req.Drop,
+		Drop:         drop,
 	}, nil
 }
 

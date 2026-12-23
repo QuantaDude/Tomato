@@ -483,6 +483,18 @@ func TestCreateOrderValidation(t *testing.T) {
 			http.StatusBadRequest, "validation_failed"},
 		{"bad drop", "v6", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":91,"lng":0}}`,
 			http.StatusBadRequest, "validation_failed"},
+		{"drop missing latitude", "d1", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lng":77.4}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"drop missing longitude", "d2", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":28.7}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"drop missing both", "d3", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"drop null coordinates", "d4", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":null,"lng":null}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"drop latitude out of range", "d5", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":-90.5,"lng":0}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"drop longitude out of range", "d6", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":0,"lng":180.5}}`,
+			http.StatusBadRequest, "validation_failed"},
 		{"unknown restaurant", "v7", `{"restaurant_id":"` + uuid.NewString() + `","items":[{"name":"x","qty":1,"price":5.00}]}`,
 			http.StatusBadRequest, "validation_failed"},
 	} {
@@ -493,6 +505,28 @@ func TestCreateOrderValidation(t *testing.T) {
 		if body := decodeErrorEnvelope(t, recorder); body.Code != tc.wantErr {
 			t.Fatalf("%s: code = %q, want %q", tc.name, body.Code, tc.wantErr)
 		}
+	}
+}
+
+// An explicit drop is stored as sent; explicit zeros stay valid, because a
+// supplied coordinate is never confused with an absent one.
+func TestCreateOrderWithExplicitDrop(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	body := fmt.Sprintf(`{"restaurant_id":"%s",
+	  "items":[{"name":"Biryani","qty":1,"price":250.00}],
+	  "drop":{"lat":28.70,"lng":77.40}}`, env.restaurant.ID)
+	order := env.createOrder(t, env.customer.Token, "drop-ok-"+uuid.NewString(), body)
+	if order.DeliveryLat != 28.70 || order.DeliveryLng != 77.40 {
+		t.Fatalf("delivery = (%v, %v), want (28.70, 77.40)", order.DeliveryLat, order.DeliveryLng)
+	}
+
+	zero := fmt.Sprintf(`{"restaurant_id":"%s",
+	  "items":[{"name":"Biryani","qty":1,"price":250.00}],
+	  "drop":{"lat":0,"lng":0}}`, env.restaurant.ID)
+	order = env.createOrder(t, env.customer.Token, "drop-zero-"+uuid.NewString(), zero)
+	if order.DeliveryLat != 0 || order.DeliveryLng != 0 {
+		t.Fatalf("delivery = (%v, %v), want the explicit (0, 0)", order.DeliveryLat, order.DeliveryLng)
 	}
 }
 
