@@ -25,24 +25,27 @@ flowchart LR
   SSE --> Client
 ```
 
-One binary, selected by `MODE=all|api|worker`. Deploy `all`; split later without code changes.
+Two thin binaries, `cmd/api` and `cmd/worker`, share the same internal packages. Deploy both (see `compose.yaml`); merging or splitting them later needs no code changes.
 
 ```
-cmd/server/          main, wiring, graceful shutdown
-cmd/simulator/       load and race simulator
+cmd/api/             HTTP API entry point: wiring, admin seeding, graceful shutdown
+cmd/worker/          asynq worker entry point
+cmd/simulator/       load and race simulator (Step 8, not built yet)
 internal/
-  auth/              JWT, role and ownership middleware
-  httpx/             router, error format, validation
-  orders/            state machine, idempotency
-  riders/            location ingestion, offline sweeper
-  dispatch/          asynq handlers, offers, reconciler
-  tracking/          SSE hub, ETA
-  payments/          webhook verification
-  support/           LLM tools, delay classifier
-  eval/              test hooks (EVAL_ENABLED)
-  store/             pgx and Redis access
+  auth/              JWT, auth/role/self middleware, register, login, admin seeding
+  httpapi/           router, handlers, error envelope, validation, OpenAPI, eval hooks (EVAL_ENABLED)
+  orders/            state machine, idempotency (Step 2)
+  riders/            location ingestion, offline sweeper (Step 4)
+  dispatch/          asynq handlers, offers, reconciler (Step 5)
+  tracking/          SSE hub, ETA (Step 6)
+  payments/          webhook verification (Step 3)
+  support/           LLM tools, delay classifier (Step 7)
+  config/            environment configuration
+  queue/             asynq task definitions
+  worker/            asynq server and handlers
+  platform/          pgx pool + withTx, Redis client
 migrations/
-api/openapi.yaml     embedded and served at /docs
+internal/httpapi/openapi.yaml   embedded and served at /docs
 ```
 
 ## 3. Data model
@@ -57,7 +60,7 @@ api/openapi.yaml     embedded and served at /docs
 | `order_events` | id, order_id, event_type, actor_id, payload, created_at | audit trail for support and delay reasons |
 | `payment_events` | id, provider_event_id, order_id, amount, payload_hash | `provider_event_id` is `UNIQUE` |
 
-The profile tables share their primary key with `users`, so the JWT `sub` is the id used in every route. The full schema is in `migrations/0001_init.sql`.
+The profile tables share their primary key with `users`, so the JWT `sub` is the id used in every route. The schema lives in `migrations/`: `000001` users and profiles, `000002` orders, offers and events, `000003` rider fairness columns.
 
 ```sql
 CREATE UNIQUE INDEX offers_one_live_per_order_idx
@@ -72,8 +75,9 @@ CREATE INDEX offers_rider_status_idx
 
 | Method and path | Who | Notes |
 |---|---|---|
-| `POST /api/auth/register` | anyone | customer, restaurant or rider; never admin |
+| `POST /api/auth/register` | anyone | body `{"email","password","role","name"}`; never admin; profiles get the default location |
 | `POST /api/auth/login` | anyone | returns a JWT |
+| `GET /api/me` | any authenticated actor | echoes the token's `id` and `role` |
 | `POST /api/orders` | customer | requires `Idempotency-Key` |
 | `GET /api/orders/:id` | owner, restaurant, assigned rider, admin | |
 | `POST /api/orders/:id/status` | by transition | body `{"status":"READY"}` |
@@ -98,18 +102,21 @@ Order request body:
 One error format everywhere:
 
 ```json
-{"error":{"code":"invalid_transition","message":"PLACED cannot move to READY","details":{}}}
+{"error":{"code":"invalid_transition","message":"PLACED cannot move to READY","details":{"request_id":"..."}}}
 ```
+
+`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8).
 
 | Status | Codes |
 |---|---|
 | 400 | `validation_failed`, `missing_idempotency_key` |
 | 401 / 403 | `unauthenticated`, `invalid_signature`, `forbidden` |
 | 404 | `not_found` |
-| 409 | `invalid_transition`, `payment_required`, `order_unavailable` |
+| 409 | `invalid_transition`, `payment_required`, `order_unavailable`, `email_taken` |
 | 410 | `offer_expired` |
 | 422 | `idempotency_key_reused`, `amount_mismatch` |
 | 429 | `rate_limited` |
+| 500 | `internal_error` (no internals leaked) |
 
 JWTs carry `sub` and `role`. Every `:id` route checks ownership as well as role. The admin account is seeded from env.
 
@@ -336,7 +343,7 @@ Integration tests run against real Postgres and Redis with `go test -race`.
 
 ## 14. Deployment
 
-Docker Compose for local use; in production, one app container with managed Postgres and Redis. Use a host that does not sleep when idle. Set Redis `maxmemory-policy noeviction` for asynq. Apply migrations with `scripts/migrate.sh up` as a deploy step.
+Docker Compose for local use; in production, the two app containers (api and worker) with managed Postgres and Redis. Use a host that does not sleep when idle. Set Redis `maxmemory-policy noeviction` for asynq. Apply migrations with `scripts/migrate.sh up` as a deploy step. `make verify` runs gofmt, vet, build, `go test -race` and `scripts/check-comments.sh`; database-backed tests run only when `TEST_DATABASE_URL` is set (CI sets it).
 
 | Variable | Example or default |
 |---|---|
@@ -344,7 +351,9 @@ Docker Compose for local use; in production, one app container with managed Post
 | `JWT_SECRET` | random, 32+ bytes |
 | `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` |
 | `EVAL_ENABLED` | `true` only for testing, as it hands out tokens without auth |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | seeds the admin (login at `POST /api/auth/login`) |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | seeds the admin (login at `POST /api/auth/login`); fallbacks `admin@tomato.local` / `admin-change-me-1234` |
+| `DEFAULT_LAT`, `DEFAULT_LNG` | `28.6139`, `77.2090` — location given to every registered profile |
+| `DEFAULT_RIDER_CAPACITY` | `2` — capacity for registered riders and eval actors |
 | `DISPATCH_RINGS_KM` | `5` (use `1,3,5` for expanding rings) |
 | `SURGE_RING_KM` | `8` |
 | `OFFER_TTL` | `30s` |
