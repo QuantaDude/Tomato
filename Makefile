@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker seed-dev test race vet fmt verify tidy migrate-up migrate-down
+.PHONY: up down logs api worker seed-dev reset-seed-dev test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -20,6 +20,12 @@ worker:
 seed-dev:
 	@set -a; [ -f .env ] && . ./.env; set +a; \
 	SEED_DEVELOPMENT=true go run ./cmd/seed
+
+# Same guards as seed-dev, but restores the seed-owned scenarios after
+# manual play has progressed them; unrelated records are untouched.
+reset-seed-dev:
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	SEED_DEVELOPMENT=true go run ./cmd/seed --reset
 
 test:
 	go test ./...

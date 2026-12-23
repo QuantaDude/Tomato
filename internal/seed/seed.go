@@ -1,6 +1,6 @@
 // Package seed builds the deterministic development dataset (users, riders,
-// six order scenarios) in Postgres plus rider presence in Redis. Run it with
-// `make seed-dev`; it is idempotent and safe to rerun.
+// six order scenarios) in Postgres plus rider presence in Redis. `make
+// seed-dev` reruns safely; `make reset-seed-dev` also rewinds seed orders.
 package seed
 
 import (
@@ -96,7 +96,7 @@ var riders = []riderSeed{
 
 // scenarioSeed describes one order workflow. Steps run through the real
 // service operations; `paid` is the exception because the payment webhook is
-// Step 3 and not implemented yet, so the seed marks the row paid directly.
+// Step 6 and not implemented yet, so the seed marks the row paid directly.
 type scenarioSeed struct {
 	key         string
 	customer    uuid.UUID
@@ -153,7 +153,7 @@ var scenarios = []scenarioSeed{
 		paid:       true,
 		accepted:   true,
 		ready:      true,
-		// assignment is a dispatch (Step 5) concern, so the seed sets the
+		// assignment is a dispatch (Step 4) concern, so the seed sets the
 		// column directly; the slot reconcile keeps active_orders honest
 		assignRider: riders[4].id,
 	},
@@ -179,8 +179,9 @@ type Deps struct {
 	Log   *slog.Logger
 }
 
-// Run seeds or re-seeds the whole development dataset and returns when every
-// scenario is back in its documented state.
+// Run seeds or re-seeds the development dataset: stable-id upserts, missing
+// scenarios created, orders a developer manually progressed are never
+// rewound — use Reset for that.
 func Run(ctx context.Context, deps Deps) error {
 	log := deps.Log
 	if log == nil {
@@ -326,7 +327,7 @@ func seedScenarios(ctx context.Context, pool *pgxpool.Pool, service *orders.Serv
 		order, fresh, err := service.Create(ctx, sc.key, orders.CreateInput{
 			CustomerID: sc.customer, RestaurantID: sc.restaurant, Items: sc.items})
 		if err != nil {
-			return 0, fmt.Errorf("create %s: %w (seed data changed; reset the database to re-seed)", sc.key, err)
+			return 0, fmt.Errorf("create %s: %w (run `make reset-seed-dev` to restore the seed scenarios)", sc.key, err)
 		}
 		if fresh {
 			created++
@@ -390,14 +391,19 @@ func advance(ctx context.Context, pool *pgxpool.Pool, service *orders.Service, s
 	return nil
 }
 
-// reconcileRiderSlots resets active_orders to the number of live
-// assignments, the invariant dispatch will maintain, so reruns (or manual
-// play in between) always end consistent.
+// reconcileRiderSlots resets active_orders to the number of live assignments
+// for the seeded riders only — the invariant dispatch will maintain — so reruns
+// (or manual play in between) end consistent without touching foreign riders.
 func reconcileRiderSlots(ctx context.Context, pool *pgxpool.Pool) error {
+	ids := make([]uuid.UUID, 0, len(riders))
+	for _, r := range riders {
+		ids = append(ids, r.id)
+	}
 	if _, err := pool.Exec(ctx, `
 		UPDATE riders SET active_orders = (
 			SELECT count(*) FROM orders o
-			WHERE o.assigned_rider_id = riders.id AND o.status IN ('READY', 'PICKED_UP'))`); err != nil {
+			WHERE o.assigned_rider_id = riders.id AND o.status IN ('READY', 'PICKED_UP'))
+		WHERE id = ANY($1::uuid[])`, ids); err != nil {
 		return fmt.Errorf("reconcile rider slots: %w", err)
 	}
 	return nil
