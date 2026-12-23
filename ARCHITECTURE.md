@@ -51,7 +51,7 @@ api/openapi.yaml     embedded and served at /docs
 |---|---|---|
 | `users` | id, email, password_hash, role | role is customer, restaurant, rider or admin |
 | `customers`, `restaurants` | id (= `users.id`), name, lat, lng | restaurant location is required for dispatch |
-| `riders` | id (= `users.id`), capacity, active_orders, reserved_orders, is_available | `CHECK (active_orders + reserved_orders <= capacity)` |
+| `riders` | id (= `users.id`), capacity, active_orders, reserved_orders, is_available, idle_since, ignored_streak, cooldown_until | `CHECK (active_orders + reserved_orders <= capacity)`; the last three are fairness columns, written only by accept, expiry and slot release (section 7) |
 | `orders` | id, customer_id, restaurant_id, assigned_rider_id, idempotency_key, request_hash, status, payment_status, items, total, delivery_lat/lng, promised_at, ready_at | `UNIQUE (customer_id, idempotency_key)`, one `assigned_rider_id`, and `CHECK`s that block a rider before READY and acceptance before payment |
 | `offers` | id, order_id, rider_id, status, expires_at | partial unique index, below |
 | `order_events` | id, order_id, event_type, actor_id, payload, created_at | audit trail for support and delay reasons |
@@ -134,7 +134,7 @@ stateDiagram-v2
 | READY | admin |
 | PICKED_UP, DELIVERED | nobody |
 
-Assignment is not a status. It is `assigned_rider_id` on a READY order. Transitions live in one Go table and are applied under `SELECT ... FOR UPDATE`. Cancelling or delivering releases the rider's slot in the same transaction.
+Assignment is not a status. It is `assigned_rider_id` on a READY order. Transitions live in one Go table and are applied under `SELECT ... FOR UPDATE`. Cancelling or delivering releases the rider's slot in the same transaction (SQL in section 7).
 
 ### Idempotent creation
 
@@ -169,19 +169,37 @@ Set `DelayedTaskCheckInterval: time.Second`. The asynq default is 5 s, which wou
 
 ### Offering
 
-1. `GEOSEARCH` around the restaurant, radius 5 km (configurable), nearest first.
-2. Drop offline, unavailable and full riders, and riders offered this order in the last 2 minutes.
-3. In a transaction, lock the order and re-check that it still needs a rider.
-4. Reserve a slot on the nearest candidate. If no row changes, try the next one.
+1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider.
+2. **Filter.** Keep riders seen in the last 60 s (`riders:seen`), then check eligibility in SQL and keep the geo order in Go:
+
+```sql
+SELECT id FROM riders
+ WHERE id = ANY($1) AND is_available
+   AND active_orders + reserved_orders < capacity
+   AND (cooldown_until IS NULL OR cooldown_until <= now())
+   AND id NOT IN (SELECT rider_id FROM offers
+                   WHERE order_id = $2 AND created_at > now() - interval '2 minutes');
+```
+
+3. **Order.** Strictly by distance, unless the idle tie-breaker is on (below).
+4. In a transaction, lock the order and re-check that it still needs a rider.
+5. **Reserve a slot** on the first candidate. The update repeats the eligibility conditions, so a rider who filled up or went on cooldown since step 2 is skipped. If no row changes, try the next candidate.
 
 ```sql
 UPDATE riders SET reserved_orders = reserved_orders + 1
  WHERE id = $1 AND is_available
-   AND active_orders + reserved_orders < capacity;
+   AND active_orders + reserved_orders < capacity
+   AND (cooldown_until IS NULL OR cooldown_until <= now());
 ```
 
-5. Insert the offer with `expires_at = now() + interval '30 seconds'` and commit.
-6. Enqueue `offer:expire` with `ProcessIn(30*time.Second)`.
+6. Insert the offer with `expires_at = now() + interval '30 seconds'` and commit.
+7. Enqueue `offer:expire` with `ProcessIn(30*time.Second)`.
+
+#### Idle tie-breaker (bonus, `IDLE_BAND_M`, default `0` = off)
+
+Idle time never beats distance by much, because M4 says "nearest". Take the nearest eligible rider's distance `d`. The **band** is every eligible rider within `d + IDLE_BAND_M` (suggested 300 m). Inside the band, fully idle riders (`active_orders + reserved_orders = 0`) come first, longest idle first, using `LEAST(now() - idle_since, IDLE_CAP)` with `IDLE_CAP` default 10 min. Everyone else, and everyone outside the band, stays in distance order after them.
+
+The cap matters because `idle_since` is not reset when a rider comes online, so someone who reopened the app after hours is not treated as infinitely deserving. Leave the band off until the core dispatch tests pass, then enable it for the demo.
 
 ### Accepting
 
@@ -199,15 +217,34 @@ UPDATE orders SET assigned_rider_id = $rider
    AND status = 'READY';                               -- 0 rows: 409
 
 UPDATE riders SET reserved_orders = reserved_orders - 1,
-                  active_orders = active_orders + 1
+                  active_orders = active_orders + 1,
+                  ignored_streak = 0, cooldown_until = NULL
  WHERE id = $rider;
 ```
 
 Any failed step rolls back everything. Repeating a successful accept returns 200.
 
-### Expiry
+### Expiry and slot release
 
-Lock the order, set the offer to `EXPIRED` only if it is still `PENDING` and past `expires_at`, decrement `reserved_orders`, commit, then enqueue dispatch again.
+Lock the order and set the offer to `EXPIRED` only if it is still `PENDING` and past `expires_at`. **Only if that changed a row**, release the reservation and record the miss in one statement, then enqueue dispatch again:
+
+```sql
+UPDATE riders SET reserved_orders = reserved_orders - 1,
+       ignored_streak = ignored_streak + 1,
+       cooldown_until = now() + LEAST($base::interval * (ignored_streak + 1), $max::interval)
+ WHERE id = $rider;
+```
+
+With the defaults (`IGNORE_COOLDOWN_BASE=2m`, `IGNORE_COOLDOWN_MAX=10m`) a rider who keeps ignoring offers is skipped for 2, 4, 6, 8, then 10 minutes. Accepting an offer resets the streak. This stops a rider who forgot to go unavailable from collecting every offer and delaying every customer by 30 s. A duplicate expiry job changes no row, so it adds no penalty, and neither does cancelling an order that had a pending offer. Expiry never touches `idle_since`.
+
+On delivery or cancellation of an accepted order, free the slot and start the idle clock only if that was the rider's last live slot (in `UPDATE`, the right-hand side sees the old row, so this is correct):
+
+```sql
+UPDATE riders SET active_orders = active_orders - 1,
+       idle_since = CASE WHEN active_orders - 1 + reserved_orders = 0
+                         THEN now() ELSE idle_since END
+ WHERE id = $rider;
+```
 
 **Lock order is always order, then offer, then rider.** Keeping one order everywhere avoids deadlocks between accept, expire and cancel. Batched operations lock orders by ascending id first.
 
@@ -273,9 +310,12 @@ Delay reasons come from deterministic rules over `order_events`: `PAYMENT_PENDIN
 
 ## 12. Bonus
 
+Build in this order, after all mandatory items pass. The ignored-offer cooldown is part of core dispatch, not a bonus.
+
 1. **Rate limiting:** Redis counters per user and per IP. Keep limits generous for pings and the test simulator.
-2. **Batching:** prefer a rider holding one not-yet-picked-up order when both restaurants are within 500 m, both drops are within 2 km, and neither ETA grows by more than 8 minutes. Return the stop sequence on the order.
-3. **Surge awareness:** when waiting orders exceed free slots, widen the radius and favour batching.
+2. **Idle tie-breaker:** `IDLE_BAND_M` in section 7. Off by default so strict nearest-rider behaviour is the baseline.
+3. **Surge awareness:** when waiting orders exceed free slots among fresh riders, add one wider ring (`SURGE_RING_KM`, default 8) after the normal rings, and favour batching. On their own, rings never change who is nearest. They cap query cost and give surge a place to widen.
+4. **Batching:** prefer a rider holding one not-yet-picked-up order when both restaurants are within 500 m, both drops are within 2 km, and neither ETA grows by more than 8 minutes. Return the stop sequence on the order.
 
 ## 13. Testing
 
@@ -287,21 +327,28 @@ Integration tests run against real Postgres and Redis with `go test -race`.
 - Concurrent creates with one idempotency key give one order.
 - Forged, stale and duplicate webhooks change nothing.
 - Every illegal state transition returns 409.
+- An expired offer raises `ignored_streak` and sets `cooldown_until`. The rider is skipped during the cooldown and eligible after it, and accepting resets both.
+- A duplicate expiry job or a cancellation adds no penalty, and neither changes `idle_since`.
+- Delivery sets `idle_since` only when the last slot is freed.
+- With `IDLE_BAND_M` set, an idle rider inside the band beats a nearer busy one, and a rider outside the band never does.
 
 `cmd/simulator` creates 200 orders and 100 moving riders, accepts or ignores offers at random, then asserts that no order had two accepted offers, no rider exceeded capacity, and the counters match the orders table.
 
 ## 14. Deployment
 
-Docker Compose for local use; in production, one app container with managed Postgres and Redis. Use a host that does not sleep when idle. Set Redis `maxmemory-policy noeviction` for asynq. Run migrations at startup.
+Docker Compose for local use; in production, one app container with managed Postgres and Redis. Use a host that does not sleep when idle. Set Redis `maxmemory-policy noeviction` for asynq. Apply migrations with `scripts/migrate.sh up` as a deploy step.
 
 | Variable | Example or default |
 |---|---|
-| `DATABASE_URL`, `REDIS_URL` | from host |
+| `DATABASE_URL`, `REDIS_ADDR` | from host |
 | `JWT_SECRET` | random, 32+ bytes |
-| `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` |
+| `WEBHOOK_SECRET` | `whsec_aiopen_r2_test` |
 | `EVAL_ENABLED` | `true` only for testing, as it hands out tokens without auth |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | seeds the admin (login at `POST /api/auth/login`) |
-| `DISPATCH_RADIUS_KM` | `5` |
+| `DISPATCH_RINGS_KM` | `5` (use `1,3,5` for expanding rings) |
+| `SURGE_RING_KM` | `8` |
 | `OFFER_TTL` | `30s` |
+| `IGNORE_COOLDOWN_BASE`, `IGNORE_COOLDOWN_MAX` | `2m`, `10m` |
+| `IDLE_BAND_M`, `IDLE_CAP` | `0` (off), `10m` |
 | `LLM_API_KEY`, `LLM_MODEL` | optional |
 

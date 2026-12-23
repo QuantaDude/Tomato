@@ -10,6 +10,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
+//go:embed openapi.yaml
 var openAPISpec embed.FS
 
 type Dependencies struct {
@@ -33,6 +34,8 @@ func New_Server(deps Dependencies) *Server {
 
 	router.Get("/healthz", server.health)
 	router.Get("/readyz", server.ready)
+	router.Get("/docs", server.docs)
+	router.Get("/openapi.yaml", server.openapi)
 
 	router.Route("/api", func(api chi.Router) {
 		api.Post("/orders", server.Not_Implemented("create order"))
@@ -46,7 +49,7 @@ func New_Server(deps Dependencies) *Server {
 
 		api.Post("/payments/webhook", server.Not_Implemented("process payment webhook"))
 		api.Post("/support/ask", server.Not_Implemented("answer support question"))
-		api.Post("/eval/actors", server.Not_Implemented("evaluation actors"))
+		api.Post("/eval/actors", server.evalActors)
 	})
 
 	server.router = router
@@ -80,4 +83,32 @@ func (s *Server) Not_Implemented(operation string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		Write_Error(w, r, http.StatusNotImplemented, "not_implemented", operation+" is not implemented yet")
 	}
+}
+
+func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
+	body, err := openAPISpec.ReadFile("openapi.yaml")
+	if err != nil {
+		http.Error(w, "OpenAPI specification unvailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+func (s *Server) evalActors(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.EvalEnabled {
+		Write_Error(w, r, http.StatusNotFound, "not_found", "evaluation endpoints are disabled")
+		return
+	}
+	s.Not_Implemented("provision evaluation actors")(w, r)
+}
+
+func (s *Server) docs(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomato Live API</title><link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head>
+<body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>window.onload=()=>SwaggerUIBundle({url:'/openapi.yaml',dom_id:'#swagger-ui'});</script></body></html>`))
 }
