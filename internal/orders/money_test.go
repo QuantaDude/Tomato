@@ -2,6 +2,8 @@ package orders
 
 import (
 	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -101,6 +103,71 @@ func TestTotalCentsRejectsOverflow(t *testing.T) {
 	}
 }
 
+func TestParseCentsBoundaries(t *testing.T) {
+	t.Parallel()
+	// the per-item maximum and the first value past it
+	max, err := parseCents("9999999.99")
+	if err != nil || max != maxPriceCents {
+		t.Fatalf(`parseCents("9999999.99") = %d, %v; want %d`, max, err, maxPriceCents)
+	}
+	if _, err := parseCents("10000000.00"); err == nil {
+		t.Fatal("a price above the per-item maximum was accepted")
+	}
+	// leading zeros are still a plain decimal
+	if got, err := parseCents("007.50"); err != nil || got != 750 {
+		t.Fatalf(`parseCents("007.50") = %d, %v; want 750`, got, err)
+	}
+	// a very long literal is rejected by the bound, not by int overflow
+	if _, err := parseCents(strings.Repeat("9", 100)); err == nil {
+		t.Fatal("a 100-digit literal was accepted")
+	}
+}
+
+func TestTotalCentsBoundaries(t *testing.T) {
+	t.Parallel()
+	// 10 x (qty 100 x $9,999,999.99) = $9,999,999,990.00, and one final
+	// $9.99 line reaches the exact NUMERIC(12,2) maximum
+	items := make([]Item, 10)
+	for i := range items {
+		items[i] = Item{Name: "x", Qty: 100, Price: num("9999999.99")}
+	}
+	got, err := totalCents(items)
+	if err != nil {
+		t.Fatalf("totalCents() error = %v", err)
+	}
+	if got != 999999999000 {
+		t.Fatalf("totalCents() = %d, want 999999999000", got)
+	}
+	exact := append(append(make([]Item, 0, 11), items...),
+		Item{Name: "cap", Qty: 1, Price: num("9.99")})
+	if got, err := totalCents(exact); err != nil || got != maxCents {
+		t.Fatalf("totalCents() = %d, %v; want %d", got, err, maxCents)
+	}
+
+	// one cent-sized line more crosses the cap
+	over := append(append(make([]Item, 0, 11), items...),
+		Item{Name: "cap", Qty: 1, Price: num("10.00")})
+	if _, err := totalCents(over); err == nil {
+		t.Fatal("a total above NUMERIC(12,2) was accepted")
+	}
+
+	// zero-price items keep the total valid at zero
+	if got, err := totalCents([]Item{{Name: "gift", Qty: 3, Price: num("0.00")}}); err != nil || got != 0 {
+		t.Fatalf("zero-price total = %d, %v; want 0", got, err)
+	}
+}
+
+// totalCents cannot trust the handler's qty bound: a bad qty must error,
+// never wrap the multiplication into a wrong total.
+func TestTotalCentsGuardsQty(t *testing.T) {
+	t.Parallel()
+	for _, qty := range []int{0, -5, math.MaxInt} {
+		if _, err := totalCents([]Item{{Name: "x", Qty: qty, Price: num("1.00")}}); err == nil {
+			t.Fatalf("qty %d was accepted", qty)
+		}
+	}
+}
+
 func TestMoneyJSONMarshalsAsNumber(t *testing.T) {
 	t.Parallel()
 	body, err := json.Marshal(struct {
@@ -111,5 +178,21 @@ func TestMoneyJSONMarshalsAsNumber(t *testing.T) {
 	}
 	if string(body) != `{"total":621.50}` {
 		t.Fatalf("body = %s, want total as a JSON number", body)
+	}
+}
+
+func TestNormalizeMoney(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ raw, want MoneyJSON }{
+		{"0", "0.00"},
+		{"0.0", "0.00"},
+		{"621.5", "621.50"},
+		{"100.00", "100.00"},
+		{"9999999999.99", "9999999999.99"},
+		{"", "0.00"},
+	} {
+		if got := normalizeMoney(tc.raw); got != tc.want {
+			t.Fatalf("normalizeMoney(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }

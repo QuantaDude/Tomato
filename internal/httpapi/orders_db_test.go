@@ -530,6 +530,76 @@ func TestCreateOrderWithExplicitDrop(t *testing.T) {
 	}
 }
 
+// Money boundaries end to end: the largest valid price, quantity, item count
+// and order total are accepted, and the first value past each boundary is a
+// 400 validation_failed — never a panic or a 500.
+func TestCreateOrderMoneyBoundaries(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	rest := env.restaurant.ID.String()
+	itemsBody := func(n, qty int, price string) string {
+		line := fmt.Sprintf(`{"name":"x","qty":%d,"price":%s}`, qty, price)
+		return fmt.Sprintf(`{"restaurant_id":"%s","items":[%s]}`,
+			rest, strings.TrimSuffix(strings.Repeat(line+",", n), ","))
+	}
+	reject := func(name, key, body string) {
+		t.Helper()
+		recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, body)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400 (%s)", name, recorder.Code, recorder.Body.String())
+		}
+		if envelope := decodeErrorEnvelope(t, recorder); envelope.Code != "validation_failed" {
+			t.Fatalf("%s: code = %q, want validation_failed", name, envelope.Code)
+		}
+	}
+
+	// the maximum item price is accepted and stored exactly
+	order := env.createOrder(t, env.customer.Token, "money-max-price-"+uuid.NewString(),
+		itemsBody(1, 1, "9999999.99"))
+	if string(order.Total) != "9999999.99" {
+		t.Fatalf("total = %q, want 9999999.99", order.Total)
+	}
+	reject("price over the maximum", "money-over-price-"+uuid.NewString(), itemsBody(1, 1, "10000000.00"))
+
+	// quantity: 100 is the maximum, 101 is rejected
+	order = env.createOrder(t, env.customer.Token, "money-max-qty-"+uuid.NewString(), itemsBody(1, 100, "1.00"))
+	if string(order.Total) != "100.00" {
+		t.Fatalf("total = %q, want 100.00", order.Total)
+	}
+	reject("qty over the maximum", "money-over-qty-"+uuid.NewString(), itemsBody(1, 101, "1.00"))
+
+	// item count: 100 is the maximum, 101 is rejected
+	order = env.createOrder(t, env.customer.Token, "money-max-items-"+uuid.NewString(), itemsBody(100, 1, "1.00"))
+	if string(order.Total) != "100.00" {
+		t.Fatalf("total = %q, want 100.00", order.Total)
+	}
+	reject("item count over the maximum", "money-over-items-"+uuid.NewString(), itemsBody(101, 1, "1.00"))
+
+	// order total: 10 x (qty 100 x 9999999.99) + one 9.99 line lands on the
+	// exact NUMERIC(12,2) cap; a 10.00 line crosses it and is a client error
+	tenLines := strings.TrimSuffix(strings.Repeat(`{"name":"x","qty":100,"price":9999999.99},`, 10), ",")
+	capBody := func(lastLine string) string {
+		return fmt.Sprintf(`{"restaurant_id":"%s","items":[%s,%s]}`, rest, tenLines, lastLine)
+	}
+	order = env.createOrder(t, env.customer.Token, "money-max-total-"+uuid.NewString(),
+		capBody(`{"name":"cap","qty":1,"price":9.99}`))
+	if string(order.Total) != "9999999999.99" {
+		t.Fatalf("total = %q, want 9999999999.99", order.Total)
+	}
+	reject("total over NUMERIC(12,2)", "money-over-total-"+uuid.NewString(),
+		capBody(`{"name":"cap","qty":1,"price":10.00}`))
+
+	// JSON null decodes to an empty price literal and is rejected
+	reject("null price", "money-null-price-"+uuid.NewString(),
+		`{"restaurant_id":"`+rest+`","items":[{"name":"x","qty":1,"price":null}]}`)
+
+	// a zero-price item is valid; the total is exactly zero
+	order = env.createOrder(t, env.customer.Token, "money-zero-price-"+uuid.NewString(), itemsBody(1, 1, "0.00"))
+	if string(order.Total) != "0.00" {
+		t.Fatalf("total = %q, want 0.00", order.Total)
+	}
+}
+
 func TestCreateOrderOnlyForCustomerRole(t *testing.T) {
 	t.Parallel()
 	env := newOrderTestEnv(t)

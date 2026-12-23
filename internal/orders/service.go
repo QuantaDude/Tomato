@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -182,7 +183,26 @@ func scanOrder(row pgx.Row) (Order, error) {
 			return Order{}, fmt.Errorf("decode items: %w", err)
 		}
 	}
+	order.Total = normalizeMoney(order.Total)
 	return order, nil
+}
+
+// normalizeMoney restores the two-decimal rendering of a scanned total: pgx
+// turns the NUMERIC zero into "0" instead of "0.00".
+func normalizeMoney(raw MoneyJSON) MoneyJSON {
+	s := string(raw)
+	whole, frac, hasFrac := strings.Cut(s, ".")
+	if whole == "" {
+		whole = "0"
+	}
+	switch {
+	case !hasFrac || frac == "":
+		return MoneyJSON(whole + ".00")
+	case len(frac) == 1:
+		return MoneyJSON(whole + "." + frac + "0")
+	default:
+		return raw
+	}
 }
 
 // TransitionInput identifies the caller and the target status.
@@ -243,6 +263,7 @@ func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Ord
 			return Order{}, fmt.Errorf("decode items: %w", err)
 		}
 	}
+	order.Total = normalizeMoney(order.Total)
 	return order, nil
 }
 

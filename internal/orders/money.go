@@ -3,6 +3,7 @@ package orders
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -101,8 +102,10 @@ func formatCents(cents int64) string {
 	return string(buf[pos:])
 }
 
-// totalCents multiplies and sums without float64; overflow is impossible
-// because parseCents bounds each price and qty is validated to <= 100.
+// totalCents multiplies and sums without float64. The HTTP handler bounds
+// qty and the item count, but the service does not trust its callers: each
+// multiplication is checked against int64 and each sum against NUMERIC(12,2)
+// so a bad qty errors out instead of wrapping around.
 func totalCents(items []Item) (int64, error) {
 	total := int64(0)
 	for _, item := range items {
@@ -110,11 +113,18 @@ func totalCents(items []Item) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		// qty <= 100 and price <= 9,999,999.99 cannot overflow int64
-		total += price * int64(item.Qty)
-	}
-	if total > maxCents {
-		return 0, fmt.Errorf("%w: order total exceeds NUMERIC(12,2)", ErrMoney)
+		qty := int64(item.Qty)
+		if qty < 1 {
+			return 0, fmt.Errorf("%w: qty %d is not positive", ErrMoney, item.Qty)
+		}
+		if price != 0 && qty > math.MaxInt64/price {
+			return 0, fmt.Errorf("%w: qty %d overflows the line total", ErrMoney, item.Qty)
+		}
+		line := price * qty
+		if total > maxCents-line {
+			return 0, fmt.Errorf("%w: order total exceeds NUMERIC(12,2)", ErrMoney)
+		}
+		total += line
 	}
 	return total, nil
 }

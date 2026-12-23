@@ -88,7 +88,8 @@ func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_failed",
 			"request body failed validation", map[string]any{"fields": []string{"restaurant_id"}})
 	case errors.Is(err, orders.ErrMoney):
-		// unreachable in practice: the handler validated every price first
+		// each price passed validation, but the summed total crossed
+		// NUMERIC(12,2), or the service saw a qty the handler never checks
 		writeError(w, r, http.StatusBadRequest, "validation_failed",
 			"request body failed validation", nil)
 	case errors.Is(err, orders.ErrNoCustomer):
