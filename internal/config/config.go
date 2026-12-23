@@ -9,16 +9,27 @@ import (
 )
 
 type Config struct {
-	HTTPAddr      string
-	DatabaseURL   string
-	RedisAddr     string
-	RedisPassword string
-	RedisDB       int
-	JWTSecret     string
-	WebhookSecret string
-	EvalEnabled   bool
-	LogLevel      string
+	HTTPAddr             string
+	DatabaseURL          string
+	RedisAddr            string
+	RedisPassword        string
+	RedisDB              int
+	JWTSecret            string
+	WebhookSecret        string
+	AdminEmail           string
+	AdminPassword        string
+	DefaultLat           float64
+	DefaultLng           float64
+	DefaultRiderCapacity int
+	EvalEnabled          bool
+	LogLevel             string
 }
+
+// Fallbacks used when the operator does not set ADMIN_* env vars.
+const (
+	DefaultAdminEmail    = "admin@tomato.local"
+	DefaultAdminPassword = "admin-change-me-1234"
+)
 
 func Load() (Config, error) {
 	cfg := Config{
@@ -28,9 +39,29 @@ func Load() (Config, error) {
 		RedisPassword: os.Getenv("REDIS_PASSWORD"),
 		JWTSecret:     os.Getenv("JWT_SECRET"),
 		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
+		AdminEmail:    value("ADMIN_EMAIL", DefaultAdminEmail),
+		AdminPassword: value("ADMIN_PASSWORD", DefaultAdminPassword),
 		EvalEnabled:   false,
 		LogLevel:      strings.ToLower(value("LOG_LEVEL", "info")),
 	}
+
+	defaultLat, err := strconv.ParseFloat(value("DEFAULT_LAT", "28.6139"), 64)
+	if err != nil || defaultLat < -90 || defaultLat > 90 {
+		return Config{}, errors.New("DEFAULT_LAT must be a latitude between -90 and 90")
+	}
+	cfg.DefaultLat = defaultLat
+
+	defaultLng, err := strconv.ParseFloat(value("DEFAULT_LNG", "77.2090"), 64)
+	if err != nil || defaultLng < -180 || defaultLng > 180 {
+		return Config{}, errors.New("DEFAULT_LNG must be a longitude between -180 and 180")
+	}
+	cfg.DefaultLng = defaultLng
+
+	capacity, err := strconv.Atoi(value("DEFAULT_RIDER_CAPACITY", "2"))
+	if err != nil || capacity < 1 || capacity > 50 {
+		return Config{}, errors.New("DEFAULT_RIDER_CAPACITY must be an integer between 1 and 50")
+	}
+	cfg.DefaultRiderCapacity = capacity
 
 	redisDB, err := strconv.Atoi(value("REDIS_DB", "0"))
 	if err != nil || redisDB < 0 {
@@ -49,6 +80,12 @@ func Load() (Config, error) {
 	}
 	if cfg.WebhookSecret == "" {
 		return Config{}, errors.New("WEBHOOK_SECRET must not be empty")
+	}
+	if !strings.Contains(cfg.AdminEmail, "@") || len(cfg.AdminEmail) > 254 {
+		return Config{}, errors.New("ADMIN_EMAIL must be a valid email address")
+	}
+	if len(cfg.AdminPassword) < 8 {
+		return Config{}, errors.New("ADMIN_PASSWORD must be at least 8 bytes")
 	}
 	if cfg.HTTPAddr == "" || cfg.DatabaseURL == "" || cfg.RedisAddr == "" {
 		return Config{}, errors.New("HTTP_ADDR, DATABASE_URL and REDIS_ADDR must not be empty")
