@@ -183,11 +183,15 @@ func TestOrdersRequiresCustomerRole(t *testing.T) {
 		t.Fatalf("wrong role: code = %q, want forbidden", body.Code)
 	}
 
-	// right role passes the guards and reaches the placeholder handler
+	// right role reaches the handler: the missing key is a 400 before any
+	// database access (the unit server has none)
 	token = issueUnitToken(t, uuid.NewString(), auth.RoleCustomer)
 	recorder = doJSON(t, server, http.MethodPost, "/api/orders", token, `{}`)
-	if recorder.Code != http.StatusNotImplemented {
-		t.Fatalf("customer: status = %d, want %d", recorder.Code, http.StatusNotImplemented)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("customer: status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+	if body := decodeErrorEnvelope(t, recorder); body.Code != "missing_idempotency_key" {
+		t.Fatalf("customer: code = %q, want missing_idempotency_key", body.Code)
 	}
 }
 

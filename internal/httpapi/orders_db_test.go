@@ -1,0 +1,636 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/platform/postgres"
+)
+
+// orderTestEnv provisions one customer, one outsider customer, one restaurant
+// and one rider with real accounts and tokens.
+type orderTestEnv struct {
+	server     *Server
+	pool       *pgxpool.Pool
+	customer   auth.Actor
+	outsider   auth.Actor
+	restaurant auth.Actor
+	rider      auth.Actor
+}
+
+func newOrderTestEnv(t *testing.T) *orderTestEnv {
+	t.Helper()
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping database test")
+	}
+	pool, err := postgres.Open(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	provisioner := auth.NewService(pool, []byte(unitTestSecret), auth.Defaults{
+		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	actors, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
+		Riders: 1, Restaurants: 1, Customers: 2, Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	if err != nil {
+		t.Fatalf("provision actors: %v", err)
+	}
+
+	server := NewServer(Dependencies{
+		DB:          pool,
+		JWTSecret:   []byte(unitTestSecret),
+		EvalEnabled: false,
+		Defaults:    auth.Defaults{Lat: 28.6139, Lng: 77.209, RiderCapacity: 2},
+	})
+	return &orderTestEnv{
+		server:     server,
+		pool:       pool,
+		customer:   actors.Customers[0],
+		outsider:   actors.Customers[1],
+		restaurant: actors.Restaurants[0],
+		rider:      actors.Riders[0],
+	}
+}
+
+// doOrder sends a request with an optional Idempotency-Key header.
+func (e *orderTestEnv) doOrder(t *testing.T, method, path, token, key, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body == "" {
+		reader = bytes.NewReader(nil)
+	} else {
+		reader = bytes.NewReader([]byte(body))
+	}
+	request := httptest.NewRequest(method, path, reader)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	recorder := httptest.NewRecorder()
+	e.server.Handler().ServeHTTP(recorder, request)
+	return recorder
+}
+
+func (e *orderTestEnv) createOrder(t *testing.T, token, key, body string) orders.Order {
+	t.Helper()
+	recorder := e.doOrder(t, http.MethodPost, "/api/orders", token, key, body)
+	if recorder.Code != http.StatusCreated && recorder.Code != http.StatusOK {
+		t.Fatalf("create order: status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	var order orders.Order
+	if err := json.Unmarshal(recorder.Body.Bytes(), &order); err != nil {
+		t.Fatalf("decode order: %v (%s)", err, recorder.Body.String())
+	}
+	return order
+}
+
+const standardBody = `{"restaurant_id":"%s",
+  "items":[{"name":"Biryani","qty":2,"price":250.00},
+            {"name":"Naan","qty":3,"price":40.50}]}`
+
+func (e *orderTestEnv) body() string { return fmt.Sprintf(standardBody, e.restaurant.ID) }
+
+func (e *orderTestEnv) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := e.pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("exec %q: %v", sql, err)
+	}
+}
+
+func (e *orderTestEnv) mustStatus(t *testing.T, token string, orderID uuid.UUID, status string, want int) {
+	t.Helper()
+	body := fmt.Sprintf(`{"status":%q}`, status)
+	recorder := e.doOrder(t, http.MethodPost, "/api/orders/"+orderID.String()+"/status", token, "", body)
+	if recorder.Code != want {
+		t.Fatalf("transition to %s: status = %d, want %d (%s)",
+			status, recorder.Code, want, recorder.Body.String())
+	}
+}
+
+func TestCreateOrderPersistsEverything(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "create-" + uuid.NewString()
+	order := env.createOrder(t, env.customer.Token, key, env.body())
+
+	if order.Status != orders.StatusPlaced {
+		t.Fatalf("status = %q, want PLACED", order.Status)
+	}
+	if order.CustomerID != env.customer.ID || order.RestaurantID != env.restaurant.ID {
+		t.Fatalf("wrong ids: %+v", order)
+	}
+	if string(order.Total) != "621.50" {
+		t.Fatalf("total = %q, want 621.50 (2*250.00 + 3*40.50)", order.Total)
+	}
+	// drop omitted: the customer's stored location (near 28.61, 77.20)
+	if order.DeliveryLat != 28.61+0.001*0 || order.DeliveryLng != 77.20 {
+		t.Fatalf("delivery = (%v, %v), want the customer's stored location",
+			order.DeliveryLat, order.DeliveryLng)
+	}
+	within := 14*time.Minute < time.Until(order.PromisedAt) && time.Until(order.PromisedAt) < 16*time.Minute
+	if !within {
+		t.Fatalf("promised_at is %v away, want ~15 minutes", time.Until(order.PromisedAt))
+	}
+	if len(order.Items) != 2 || order.Items[0].Name != "Biryani" || order.Items[0].Qty != 2 {
+		t.Fatalf("items = %+v", order.Items)
+	}
+	if order.Items[1].Price.String() != "40.50" {
+		t.Fatalf("price = %q, want 40.50", order.Items[1].Price.String())
+	}
+
+	var events int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM order_events WHERE order_id = $1 AND event_type = 'created'`,
+		order.ID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("created events = %d, want 1", events)
+	}
+}
+
+func TestCreateOrderIdempotentReplay(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "replay-" + uuid.NewString()
+	first := env.createOrder(t, env.customer.Token, key, env.body())
+
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, env.body())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("replay status = %d, want 200 (%s)", recorder.Code, recorder.Body.String())
+	}
+	var replay orders.Order
+	if err := json.Unmarshal(recorder.Body.Bytes(), &replay); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if replay.ID != first.ID {
+		t.Fatalf("replay id = %s, want %s", replay.ID, first.ID)
+	}
+
+	var count int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM orders WHERE idempotency_key = $1`, key).Scan(&count); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("orders with key = %d, want 1", count)
+	}
+}
+
+func TestCreateOrderSameKeyDifferentBodyGives422(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "reuse-" + uuid.NewString()
+	env.createOrder(t, env.customer.Token, key, env.body())
+
+	other := fmt.Sprintf(`{"restaurant_id":"%s",
+	  "items":[{"name":"Biryani","qty":1,"price":250.00}]}`, env.restaurant.ID)
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, other)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 (%s)", recorder.Code, recorder.Body.String())
+	}
+	if body := decodeErrorEnvelope(t, recorder); body.Code != "idempotency_key_reused" {
+		t.Fatalf("code = %q, want idempotency_key_reused", body.Code)
+	}
+
+	var count int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM orders WHERE idempotency_key = $1`, key).Scan(&count); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("the rejected replay created a second order: %d", count)
+	}
+}
+
+// Step 2 "done when": 50 concurrent creates with one key give one order.
+func TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "concurrent-" + uuid.NewString()
+	body := env.body()
+
+	const calls = 50
+	type result struct {
+		status int
+		order  orders.Order
+		err    error
+	}
+	results := make(chan result, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < calls; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, body)
+			var order orders.Order
+			err := json.Unmarshal(recorder.Body.Bytes(), &order)
+			results <- result{status: recorder.Code, order: order, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	created, replayed, failed := 0, 0, 0
+	var orderID uuid.UUID
+	for res := range results {
+		switch res.status {
+		case http.StatusCreated:
+			created++
+			orderID = res.order.ID
+		case http.StatusOK:
+			replayed++
+			if res.err != nil {
+				t.Fatalf("replay body did not decode: %v", res.err)
+			}
+			if res.order.ID != orderID && orderID != uuid.Nil {
+				t.Fatalf("replay id = %s, want %s", res.order.ID, orderID)
+			}
+			if orderID == uuid.Nil {
+				orderID = res.order.ID
+			}
+		default:
+			failed++
+			t.Errorf("unexpected status %d", res.status)
+		}
+	}
+	if failed != 0 || created != 1 || replayed != calls-1 {
+		t.Fatalf("created = %d, replayed = %d, failed = %d; want 1/%d/0",
+			created, replayed, failed, calls-1)
+	}
+
+	var count int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM orders WHERE idempotency_key = $1`, key).Scan(&count); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("orders with key = %d, want exactly 1", count)
+	}
+}
+
+func TestCreateOrderValidation(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+
+	for _, tc := range []struct {
+		name    string
+		key     string
+		body    string
+		want    int
+		wantErr string
+	}{
+		{"missing key", "", env.body(), http.StatusBadRequest, "missing_idempotency_key"},
+		{"overlong key", strings.Repeat("a", 129), env.body(), http.StatusBadRequest, "validation_failed"},
+		{"bad restaurant", "v1", `{"restaurant_id":"nope","items":[{"name":"x","qty":1,"price":1.00}]}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"no items", "v2", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[]}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"bad price", "v3", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":1.234}]}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"negative price", "v4", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":-5.00}]}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"bad qty", "v5", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":0,"price":5.00}]}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"bad drop", "v6", `{"restaurant_id":"` + env.restaurant.ID.String() + `","items":[{"name":"x","qty":1,"price":5.00}],"drop":{"lat":91,"lng":0}}`,
+			http.StatusBadRequest, "validation_failed"},
+		{"unknown restaurant", "v7", `{"restaurant_id":"` + uuid.NewString() + `","items":[{"name":"x","qty":1,"price":5.00}]}`,
+			http.StatusBadRequest, "validation_failed"},
+	} {
+		recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, tc.key, tc.body)
+		if recorder.Code != tc.want {
+			t.Fatalf("%s: status = %d, want %d (%s)", tc.name, recorder.Code, tc.want, recorder.Body.String())
+		}
+		if body := decodeErrorEnvelope(t, recorder); body.Code != tc.wantErr {
+			t.Fatalf("%s: code = %q, want %q", tc.name, body.Code, tc.wantErr)
+		}
+	}
+}
+
+func TestCreateOrderOnlyForCustomerRole(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.restaurant.Token, "k", env.body())
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", recorder.Code)
+	}
+}
+
+// The same key is scoped per customer, not globally.
+func TestIdempotencyKeyScopedToCustomer(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "shared-" + uuid.NewString()
+	first := env.createOrder(t, env.customer.Token, key, env.body())
+	second := env.createOrder(t, env.outsider.Token, key, env.body())
+	if first.ID == second.ID {
+		t.Fatal("two customers sharing a key got the same order")
+	}
+}
+
+func TestGetOrderAuthorization(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := env.createOrder(t, env.customer.Token, "get-"+uuid.NewString(), env.body())
+	path := "/api/orders/" + order.ID.String()
+
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  int
+	}{
+		{"owner customer", env.customer.Token, http.StatusOK},
+		{"owning restaurant", env.restaurant.Token, http.StatusOK},
+		{"admin", env.adminToken(t), http.StatusOK},
+		{"another customer", env.outsider.Token, http.StatusForbidden},
+		{"unassigned rider", env.rider.Token, http.StatusForbidden},
+	} {
+		recorder := env.doOrder(t, http.MethodGet, path, tc.token, "", "")
+		if recorder.Code != tc.want {
+			t.Fatalf("%s: status = %d, want %d", tc.name, recorder.Code, tc.want)
+		}
+	}
+
+	// once READY with the rider assigned, the rider may view it
+	env.exec(t, `UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "READY", http.StatusOK)
+	env.exec(t, `UPDATE orders SET assigned_rider_id = $1 WHERE id = $2`, env.rider.ID, order.ID)
+	recorder := env.doOrder(t, http.MethodGet, path, env.rider.Token, "", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("assigned rider: status = %d, want 200 (%s)", recorder.Code, recorder.Body.String())
+	}
+
+	recorder = env.doOrder(t, http.MethodGet, "/api/orders/"+uuid.NewString(), env.customer.Token, "", "")
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("unknown order: status = %d, want 404", recorder.Code)
+	}
+	recorder = env.doOrder(t, http.MethodGet, "/api/orders/not-a-uuid", env.customer.Token, "", "")
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("non-uuid path: status = %d, want 400", recorder.Code)
+	}
+}
+
+// adminToken issues a token for an admin that really exists in users,
+// because order_events.actor_id has a foreign key there.
+func (e *orderTestEnv) adminToken(t *testing.T) string {
+	t.Helper()
+	id := uuid.New()
+	email := "admin-" + uuid.NewString() + "@tomato.test"
+	_, err := e.pool.Exec(context.Background(),
+		`INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, 'x', 'admin')`,
+		id, email)
+	if err != nil {
+		t.Fatalf("insert admin: %v", err)
+	}
+	token, err := auth.IssueToken([]byte(unitTestSecret), id.String(), auth.RoleAdmin, time.Minute)
+	if err != nil {
+		t.Fatalf("IssueToken() error = %v", err)
+	}
+	return token
+}
+
+func paidPlacedOrder(t *testing.T, env *orderTestEnv) orders.Order {
+	t.Helper()
+	order := env.createOrder(t, env.customer.Token, "paid-"+uuid.NewString(), env.body())
+	env.exec(t, `UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID)
+	return order
+}
+
+func readyOrderWithRider(t *testing.T, env *orderTestEnv) orders.Order {
+	t.Helper()
+	order := paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "READY", http.StatusOK)
+	// dispatch (Step 5) will assign and count the slot; tests set it directly
+	env.exec(t, `UPDATE orders SET assigned_rider_id = $1 WHERE id = $2`, env.rider.ID, order.ID)
+	env.exec(t, `UPDATE riders SET active_orders = 1 WHERE id = $1`, env.rider.ID)
+	return order
+}
+
+func TestLegalHappyPathTransitions(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := readyOrderWithRider(t, env)
+
+	var readyAt *time.Time
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT ready_at FROM orders WHERE id = $1`, order.ID).Scan(&readyAt); err != nil {
+		t.Fatalf("load ready_at: %v", err)
+	}
+	if readyAt == nil {
+		t.Fatal("ready_at was not set on READY")
+	}
+
+	env.mustStatus(t, env.rider.Token, order.ID, "PICKED_UP", http.StatusOK)
+	env.mustStatus(t, env.rider.Token, order.ID, "DELIVERED", http.StatusOK)
+
+	var status string
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status FROM orders WHERE id = $1`, order.ID).Scan(&status); err != nil {
+		t.Fatalf("load status: %v", err)
+	}
+	if status != "DELIVERED" {
+		t.Fatalf("status = %q, want DELIVERED", status)
+	}
+
+	// the rider's slot was released in the same transaction
+	var active int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT active_orders FROM riders WHERE id = $1`, env.rider.ID).Scan(&active); err != nil {
+		t.Fatalf("load active_orders: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("active_orders = %d, want 0 after delivery", active)
+	}
+
+	// every hop wrote a status_changed event
+	var events int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM order_events WHERE order_id = $1 AND event_type = 'status_changed'`,
+		order.ID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if events != 4 { // ACCEPTED, READY, PICKED_UP, DELIVERED
+		t.Fatalf("status_changed events = %d, want 4", events)
+	}
+}
+
+// Step 2 "done when": every illegal transition returns 409.
+func TestIllegalTransitionsGive409(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+
+	// a delivered order cannot move anywhere (admin included)
+	delivered := readyOrderWithRider(t, env)
+	env.mustStatus(t, env.rider.Token, delivered.ID, "PICKED_UP", http.StatusOK)
+	env.mustStatus(t, env.rider.Token, delivered.ID, "DELIVERED", http.StatusOK)
+	for _, to := range []string{"PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"} {
+		env.mustStatus(t, env.adminToken(t), delivered.ID, to, http.StatusConflict)
+	}
+
+	// a placed (unpaid) order skips states: 409 invalid_transition even for admin
+	placed := env.createOrder(t, env.customer.Token, "illegal-"+uuid.NewString(), env.body())
+	for _, to := range []string{"READY", "PICKED_UP", "DELIVERED"} {
+		env.mustStatus(t, env.adminToken(t), placed.ID, to, http.StatusConflict)
+	}
+
+	// cancelling twice, and transitions out of CANCELLED
+	env.mustStatus(t, env.customer.Token, placed.ID, "CANCELLED", http.StatusOK)
+	for _, to := range []string{"PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"} {
+		env.mustStatus(t, env.adminToken(t), placed.ID, to, http.StatusConflict)
+	}
+
+	// ACCEPTED cannot jump to PICKED_UP or DELIVERED
+	accepted := paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, accepted.ID, "ACCEPTED", http.StatusOK)
+	for _, to := range []string{"PICKED_UP", "DELIVERED", "PLACED"} {
+		env.mustStatus(t, env.adminToken(t), accepted.ID, to, http.StatusConflict)
+	}
+
+	// READY cannot go back to ACCEPTED
+	ready := readyOrderWithRider(t, env)
+	env.mustStatus(t, env.adminToken(t), ready.ID, "ACCEPTED", http.StatusConflict)
+
+	// unknown status string in the body
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders/"+placed.ID.String()+"/status",
+		env.adminToken(t), "", `{"status":"SHIPPED"}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("unknown status: %d, want 400", recorder.Code)
+	}
+}
+
+func TestPaidGateOnAcceptance(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := env.createOrder(t, env.customer.Token, "gate-"+uuid.NewString(), env.body())
+
+	// unpaid: the restaurant gets payment_required, not invalid_transition
+	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusConflict)
+	body := fmt.Sprintf(`{"status":"ACCEPTED"}`)
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders/"+order.ID.String()+"/status",
+		env.restaurant.Token, "", body)
+	if envelope := decodeErrorEnvelope(t, recorder); envelope.Code != "payment_required" {
+		t.Fatalf("code = %q, want payment_required", envelope.Code)
+	}
+
+	env.exec(t, `UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusOK)
+}
+
+func TestCancelRoleMatrix(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+
+	// PLACED: customer, restaurant, admin
+	order := env.createOrder(t, env.customer.Token, "c1-"+uuid.NewString(), env.body())
+	env.mustStatus(t, env.restaurant.Token, order.ID, "CANCELLED", http.StatusOK)
+
+	order = env.createOrder(t, env.customer.Token, "c2-"+uuid.NewString(), env.body())
+	env.mustStatus(t, env.customer.Token, order.ID, "CANCELLED", http.StatusOK)
+
+	order = env.createOrder(t, env.customer.Token, "c3-"+uuid.NewString(), env.body())
+	env.mustStatus(t, env.adminToken(t), order.ID, "CANCELLED", http.StatusOK)
+
+	// PLACED: a rider cannot cancel
+	order = env.createOrder(t, env.customer.Token, "c4-"+uuid.NewString(), env.body())
+	env.mustStatus(t, env.rider.Token, order.ID, "CANCELLED", http.StatusForbidden)
+
+	// ACCEPTED: restaurant and admin, but not the customer
+	accepted := paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, accepted.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.customer.Token, accepted.ID, "CANCELLED", http.StatusForbidden)
+
+	accepted = paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, accepted.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.restaurant.Token, accepted.ID, "CANCELLED", http.StatusOK)
+
+	accepted = paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, accepted.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.adminToken(t), accepted.ID, "CANCELLED", http.StatusOK)
+
+	// READY: only admin
+	ready := readyOrderWithRider(t, env)
+	env.mustStatus(t, env.customer.Token, ready.ID, "CANCELLED", http.StatusForbidden)
+	env.mustStatus(t, env.restaurant.Token, ready.ID, "CANCELLED", http.StatusForbidden)
+
+	ready = readyOrderWithRider(t, env)
+	env.mustStatus(t, env.adminToken(t), ready.ID, "CANCELLED", http.StatusOK)
+
+	// cancelling a READY order releases the rider's slot
+	var active int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT active_orders FROM riders WHERE id = $1`, env.rider.ID).Scan(&active); err != nil {
+		t.Fatalf("load active_orders: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("active_orders = %d, want 0 after cancellation", active)
+	}
+
+	// PICKED_UP: nobody can cancel, not even admin (DECISIONS 4)
+	picked := readyOrderWithRider(t, env)
+	env.mustStatus(t, env.rider.Token, picked.ID, "PICKED_UP", http.StatusOK)
+	env.mustStatus(t, env.adminToken(t), picked.ID, "CANCELLED", http.StatusConflict)
+}
+
+func TestForeignRestaurantCannotTransition(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := paidPlacedOrder(t, env)
+
+	// another restaurant's token: legal edge, wrong order -> 403
+	provisioner := auth.NewService(env.pool, []byte(unitTestSecret), auth.Defaults{})
+	others, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
+		Restaurants: 1, Lat: 28.61, Lng: 77.20,
+	})
+	if err != nil {
+		t.Fatalf("provision second restaurant: %v", err)
+	}
+	env.mustStatus(t, others.Restaurants[0].Token, order.ID, "ACCEPTED", http.StatusForbidden)
+
+	var status string
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status FROM orders WHERE id = $1`, order.ID).Scan(&status); err != nil {
+		t.Fatalf("load status: %v", err)
+	}
+	if status != "PLACED" {
+		t.Fatalf("status = %q, want PLACED (no change)", status)
+	}
+}
+
+func TestUnassignedRiderCannotPickUp(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := paidPlacedOrder(t, env)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusOK)
+	env.mustStatus(t, env.restaurant.Token, order.ID, "READY", http.StatusOK)
+
+	// rider is legal on this edge but not assigned to this order -> 403
+	env.mustStatus(t, env.rider.Token, order.ID, "PICKED_UP", http.StatusForbidden)
+}

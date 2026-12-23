@@ -1,0 +1,247 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/orders"
+)
+
+const (
+	maxItems    = 100
+	maxItemName = 200
+	maxQty      = 100
+	maxKeyLen   = 128
+)
+
+// price stays json.Number: the literal never becomes float64.
+type orderItemRequest struct {
+	Name  string      `json:"name"`
+	Qty   int         `json:"qty"`
+	Price json.Number `json:"price"`
+}
+
+type orderCreateRequest struct {
+	RestaurantID string             `json:"restaurant_id"`
+	Items        []orderItemRequest `json:"items"`
+	Drop         *orders.Drop       `json:"drop"`
+}
+
+func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "authentication is misconfigured", nil)
+		return
+	}
+	actorID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "token subject is not a UUID", nil)
+		return
+	}
+
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		writeError(w, r, http.StatusBadRequest, "missing_idempotency_key",
+			"the Idempotency-Key header is required", nil)
+		return
+	}
+	key = strings.TrimSpace(key)
+	if len(key) > maxKeyLen {
+		writeError(w, r, http.StatusBadRequest, "validation_failed",
+			"the Idempotency-Key header is too long",
+			map[string]any{"fields": []string{"Idempotency-Key"}})
+		return
+	}
+
+	var req orderCreateRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	in, fields := s.validateCreateRequest(req)
+	if len(fields) > 0 {
+		writeError(w, r, http.StatusBadRequest, "validation_failed",
+			"request body failed validation", map[string]any{"fields": fields})
+		return
+	}
+	in.CustomerID = actorID
+
+	order, created, err := s.orderService.Create(r.Context(), key, *in)
+	switch {
+	case errors.Is(err, orders.ErrKeyReused):
+		writeError(w, r, http.StatusUnprocessableEntity, "idempotency_key_reused",
+			"this Idempotency-Key was used with a different request body", nil)
+	case errors.Is(err, orders.ErrRestaurantGone):
+		writeError(w, r, http.StatusBadRequest, "validation_failed",
+			"request body failed validation", map[string]any{"fields": []string{"restaurant_id"}})
+	case errors.Is(err, orders.ErrMoney):
+		// unreachable in practice: the handler validated every price first
+		writeError(w, r, http.StatusBadRequest, "validation_failed",
+			"request body failed validation", nil)
+	case errors.Is(err, orders.ErrNoCustomer):
+		writeError(w, r, http.StatusInternalServerError, "internal_error",
+			"order creation is not configured", nil)
+	case err != nil:
+		s.log.Error("create order", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "order creation failed", nil)
+	default:
+		status := http.StatusOK
+		if created {
+			status = http.StatusCreated
+		}
+		writeJSON(w, status, order)
+	}
+}
+
+// validateCreateRequest normalizes prices to two decimals, so the canonical
+// hash sees "40.5" and "40.50" as the same body.
+func (s *Server) validateCreateRequest(req orderCreateRequest) (*orders.CreateInput, []string) {
+	var fields []string
+	restaurantID, err := uuid.Parse(strings.TrimSpace(req.RestaurantID))
+	if err != nil {
+		fields = append(fields, "restaurant_id")
+	}
+	if len(req.Items) < 1 || len(req.Items) > maxItems {
+		fields = append(fields, "items")
+	}
+	items := make([]orders.Item, 0, len(req.Items))
+	for _, item := range req.Items {
+		name := strings.TrimSpace(item.Name)
+		if name == "" || len([]rune(name)) > maxItemName {
+			fields = append(fields, "items[].name")
+		}
+		if item.Qty < 1 || item.Qty > maxQty {
+			fields = append(fields, "items[].qty")
+		}
+		price, err := s.parsePrice(item.Price)
+		if err != nil {
+			fields = append(fields, "items[].price")
+		}
+		items = append(items, orders.Item{Name: name, Qty: item.Qty, Price: price})
+	}
+	if req.Drop != nil &&
+		(req.Drop.Lat < -90 || req.Drop.Lat > 90 || req.Drop.Lng < -180 || req.Drop.Lng > 180) {
+		fields = append(fields, "drop")
+	}
+	if len(fields) > 0 {
+		return nil, fields
+	}
+	return &orders.CreateInput{
+		RestaurantID: restaurantID,
+		Items:        items,
+		Drop:         req.Drop,
+	}, nil
+}
+
+// parsePrice normalizes a decimal literal to the canonical two-decimal form.
+func (s *Server) parsePrice(raw json.Number) (json.Number, error) {
+	literal := raw.String()
+	if literal == "" {
+		return "", errors.New("empty price")
+	}
+	cents, err := orders.ParsePrice(literal)
+	if err != nil {
+		return "", err
+	}
+	return json.Number(orders.FormatCents(cents)), nil
+}
+
+type orderStatusRequest struct {
+	Status string `json:"status"`
+}
+
+func (s *Server) getOrder(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "authentication is misconfigured", nil)
+		return
+	}
+	actorID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "token subject is not a UUID", nil)
+		return
+	}
+	orderID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "validation_failed", "path parameter is not a UUID", nil)
+		return
+	}
+
+	order, err := s.orderService.Get(r.Context(), orderID)
+	switch {
+	case errors.Is(err, orders.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "not_found", "order not found", nil)
+	case err != nil:
+		s.log.Error("get order", "error", err)
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "loading the order failed", nil)
+	case !orders.CanView(&order, claims.Role, actorID):
+		writeError(w, r, http.StatusForbidden, "forbidden", "this order is not yours to view", nil)
+	default:
+		writeJSON(w, http.StatusOK, order)
+	}
+}
+
+func (s *Server) changeOrderStatus(w http.ResponseWriter, r *http.Request) {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "authentication is misconfigured", nil)
+		return
+	}
+	actorID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, "unauthenticated", "token subject is not a UUID", nil)
+		return
+	}
+	orderID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "validation_failed", "path parameter is not a UUID", nil)
+		return
+	}
+
+	var req orderStatusRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	to := orders.Status(strings.TrimSpace(req.Status))
+	if !validStatusString(to) {
+		writeError(w, r, http.StatusBadRequest, "validation_failed",
+			"request body failed validation", map[string]any{"fields": []string{"status"}})
+		return
+	}
+
+	order, err := s.orderService.Transition(r.Context(), orders.TransitionInput{
+		OrderID: orderID, ActorID: actorID, Role: claims.Role, To: to,
+	})
+	var illegal *orders.ErrIllegalTransition
+	switch {
+	case errors.As(err, &illegal):
+		writeError(w, r, http.StatusConflict, "invalid_transition", illegal.Error(), nil)
+	case errors.Is(err, orders.ErrPaymentNeeded):
+		writeError(w, r, http.StatusConflict, "payment_required",
+			"the order must be paid before the restaurant accepts it", nil)
+	case errors.Is(err, orders.ErrForbidden):
+		writeError(w, r, http.StatusForbidden, "forbidden",
+			"your role or this order does not allow that status change", nil)
+	case errors.Is(err, orders.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "not_found", "order not found", nil)
+	case err != nil:
+		s.log.Error("transition order", "error", err, "order_id", orderID)
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "status change failed", nil)
+	default:
+		writeJSON(w, http.StatusOK, order)
+	}
+}
+
+func validStatusString(status orders.Status) bool {
+	switch status {
+	case orders.StatusPlaced, orders.StatusAccepted, orders.StatusReady,
+		orders.StatusPickedUp, orders.StatusDelivered, orders.StatusCancelled:
+		return true
+	}
+	return false
+}

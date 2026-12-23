@@ -11,6 +11,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/orders"
 )
 
 //go:embed openapi.yaml
@@ -26,17 +27,19 @@ type Dependencies struct {
 }
 
 type Server struct {
-	deps        Dependencies
-	authService *auth.Service
-	log         *slog.Logger
-	router      chi.Router
+	deps         Dependencies
+	authService  *auth.Service
+	orderService *orders.Service
+	log          *slog.Logger
+	router       chi.Router
 }
 
 func NewServer(deps Dependencies) *Server {
 	server := &Server{
-		deps:        deps,
-		authService: auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
-		log:         deps.Logger,
+		deps:         deps,
+		authService:  auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
+		orderService: orders.NewService(deps.DB),
+		log:          deps.Logger,
 	}
 	if server.log == nil {
 		server.log = slog.Default()
@@ -63,9 +66,9 @@ func NewServer(deps Dependencies) *Server {
 			g.Use(auth.Authenticator(deps.JWTSecret))
 			g.Get("/me", server.me)
 
-			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/orders", server.notImplemented("create order"))
-			g.Get("/orders/{id}", server.notImplemented("get order"))
-			g.Post("/orders/{id}/status", server.notImplemented("change order status"))
+			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/orders", server.createOrder)
+			g.Get("/orders/{id}", server.getOrder)
+			g.Post("/orders/{id}/status", server.changeOrderStatus)
 			g.With(auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).Get("/orders/{id}/track", server.notImplemented("get order tracking"))
 
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
