@@ -27,6 +27,10 @@ func TestSeedIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
+	// pre-clean: earlier runs (or a manual-suite session that consumed the
+	// seeded scenarios) must not change what this test asserts, so the
+	// scenarios always start from their seeded positions
+	cleanup(t, pool)
 	t.Cleanup(func() { cleanup(t, pool) })
 
 	// CI exposes Redis as REDIS_ADDR; the sandbox uses TEST_REDIS_ADDR.
@@ -240,7 +244,8 @@ func seededOrderIDs(t *testing.T, pool *pgxpool.Pool) map[string]uuid.UUID {
 func strPtr(s string) *string { return &s }
 
 // cleanup removes exactly the rows the seed owns, in FK-safe order, plus the
-// Redis members it added, so the suite can run repeatedly.
+// Redis members it added. Foreign rows (e.g. manual-suite orders at a seeded
+// restaurant) may pin the shared profiles; that is logged, not failed.
 func cleanup(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -260,7 +265,7 @@ func cleanup(t *testing.T, pool *pgxpool.Pool) {
 		`DELETE FROM users WHERE id = ANY($1::uuid[])`,
 	} {
 		if _, err := pool.Exec(ctx, stmt, seededIDs()); err != nil {
-			t.Errorf("cleanup %q: %v", stmt, err)
+			t.Logf("cleanup %q left rows in place (foreign rows may pin them): %v", stmt, err)
 		}
 	}
 
