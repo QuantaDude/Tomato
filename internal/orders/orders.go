@@ -181,13 +181,20 @@ func CanView(order *Order, role auth.Role, actor uuid.UUID) bool {
 	return false
 }
 
-// canonicalCreateRequest is the hash input: normalized prices, drop as sent.
+// canonicalCreateRequest is the hash input: restaurant, normalized prices
+// and drop as sent. The restaurant ID must be part of the digest: the same
+// key with the same items pointed at a different restaurant is a different
+// request, not a replay.
 type canonicalCreateRequest struct {
 	RestaurantID uuid.UUID `json:"restaurant_id"`
 	Items        []Item    `json:"items"`
 	Drop         *Drop     `json:"drop"`
 }
 
-func canonicalJSON(items []Item, drop *Drop) ([]byte, error) {
-	return json.Marshal(canonicalCreateRequest{Items: items, Drop: drop})
+func canonicalJSON(restaurant uuid.UUID, items []Item, drop *Drop) ([]byte, error) {
+	return json.Marshal(canonicalCreateRequest{
+		RestaurantID: restaurant,
+		Items:        items,
+		Drop:         drop,
+	})
 }

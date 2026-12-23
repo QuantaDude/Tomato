@@ -113,6 +113,19 @@ const standardBody = `{"restaurant_id":"%s",
 
 func (e *orderTestEnv) body() string { return fmt.Sprintf(standardBody, e.restaurant.ID) }
 
+// secondRestaurant provisions one extra restaurant for conflict scenarios.
+func (e *orderTestEnv) secondRestaurant(t *testing.T) auth.Actor {
+	t.Helper()
+	provisioner := auth.NewService(e.pool, []byte(unitTestSecret), auth.Defaults{})
+	others, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
+		Restaurants: 1, Lat: 28.62, Lng: 77.21,
+	})
+	if err != nil {
+		t.Fatalf("provision second restaurant: %v", err)
+	}
+	return others.Restaurants[0]
+}
+
 func (e *orderTestEnv) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	if _, err := e.pool.Exec(context.Background(), sql, args...); err != nil {
@@ -223,6 +236,156 @@ func TestCreateOrderSameKeyDifferentBodyGives422(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("the rejected replay created a second order: %d", count)
+	}
+}
+
+// Regression: the idempotency hash must include the restaurant ID. With the
+// same key, same items and same drop but a different restaurant, the request
+// is a different order, so it must get 422, never a replay of the first.
+func TestCreateOrderSameKeyDifferentRestaurantGives422(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	other := env.secondRestaurant(t)
+	key := "restaurant-" + uuid.NewString()
+	first := env.createOrder(t, env.customer.Token, key, env.body())
+
+	otherBody := fmt.Sprintf(standardBody, other.ID)
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, otherBody)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 (%s)", recorder.Code, recorder.Body.String())
+	}
+	if body := decodeErrorEnvelope(t, recorder); body.Code != "idempotency_key_reused" {
+		t.Fatalf("code = %q, want idempotency_key_reused", body.Code)
+	}
+
+	var (
+		count      int
+		restaurant uuid.UUID
+	)
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*), (SELECT restaurant_id FROM orders WHERE idempotency_key = $1)
+		   FROM orders WHERE idempotency_key = $1`, key).Scan(&count, &restaurant); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("orders with key = %d, want 1", count)
+	}
+	if restaurant != first.RestaurantID {
+		t.Fatalf("stored restaurant = %s, want the original %s", restaurant, first.RestaurantID)
+	}
+}
+
+// Same key, same restaurant, same items, different drop: also a conflict.
+func TestCreateOrderSameKeyDifferentDropGives422(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	key := "drop-" + uuid.NewString()
+	env.createOrder(t, env.customer.Token, key, env.body())
+
+	other := fmt.Sprintf(`{"restaurant_id":"%s",
+	  "items":[{"name":"Biryani","qty":2,"price":250.00},
+	            {"name":"Naan","qty":3,"price":40.50}],
+	  "drop":{"lat":28.70,"lng":77.40}}`, env.restaurant.ID)
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, other)
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422 (%s)", recorder.Code, recorder.Body.String())
+	}
+	if body := decodeErrorEnvelope(t, recorder); body.Code != "idempotency_key_reused" {
+		t.Fatalf("code = %q, want idempotency_key_reused", body.Code)
+	}
+
+	var count int
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM orders WHERE idempotency_key = $1`, key).Scan(&count); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("orders with key = %d, want 1", count)
+	}
+}
+
+// Same key racing on two different restaurants: exactly one order is
+// created, requests with the winning body replay it, and every request with
+// the other body gets the 422 conflict response.
+func TestConcurrentSameKeyDifferentRestaurants(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	other := env.secondRestaurant(t)
+	key := "race-restaurant-" + uuid.NewString()
+	bodyA := env.body()
+	bodyB := fmt.Sprintf(standardBody, other.ID)
+
+	const calls = 20
+	type result struct {
+		status int
+		order  orders.Order
+		err    error
+	}
+	results := make(chan result, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < calls; i++ {
+		body := bodyA
+		if i%2 == 1 {
+			body = bodyB
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, body)
+			var order orders.Order
+			err := json.Unmarshal(recorder.Body.Bytes(), &order)
+			results <- result{status: recorder.Code, order: order, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	created, conflict, replayed := 0, 0, 0
+	var winner orders.Order
+	for res := range results {
+		switch res.status {
+		case http.StatusCreated:
+			created++
+			winner = res.order
+		case http.StatusUnprocessableEntity:
+			conflict++
+		case http.StatusOK:
+			replayed++
+			if res.err != nil {
+				t.Fatalf("replay body did not decode: %v", res.err)
+			}
+			if res.order.ID != winner.ID && winner.ID != uuid.Nil {
+				t.Fatalf("replay id = %s, want the winner's %s", res.order.ID, winner.ID)
+			}
+			if winner.ID == uuid.Nil {
+				winner = res.order
+			}
+		default:
+			t.Errorf("unexpected status %d", res.status)
+		}
+	}
+	if created != 1 || created+replayed+conflict != calls {
+		t.Fatalf("created = %d, replayed = %d, conflict = %d; want 1 of %d total",
+			created, replayed, conflict, calls)
+	}
+
+	var (
+		count      int
+		restaurant uuid.UUID
+	)
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*), (SELECT restaurant_id FROM orders WHERE idempotency_key = $1)
+		   FROM orders WHERE idempotency_key = $1`, key).Scan(&count, &restaurant); err != nil {
+		t.Fatalf("count orders: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("orders with key = %d, want exactly 1", count)
+	}
+	if restaurant != winner.RestaurantID {
+		t.Fatalf("stored restaurant = %s, want the winner's %s", restaurant, winner.RestaurantID)
 	}
 }
 
@@ -605,14 +768,8 @@ func TestForeignRestaurantCannotTransition(t *testing.T) {
 	order := paidPlacedOrder(t, env)
 
 	// another restaurant's token: legal edge, wrong order -> 403
-	provisioner := auth.NewService(env.pool, []byte(unitTestSecret), auth.Defaults{})
-	others, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
-		Restaurants: 1, Lat: 28.61, Lng: 77.20,
-	})
-	if err != nil {
-		t.Fatalf("provision second restaurant: %v", err)
-	}
-	env.mustStatus(t, others.Restaurants[0].Token, order.ID, "ACCEPTED", http.StatusForbidden)
+	other := env.secondRestaurant(t)
+	env.mustStatus(t, other.Token, order.ID, "ACCEPTED", http.StatusForbidden)
 
 	var status string
 	if err := env.pool.QueryRow(context.Background(),

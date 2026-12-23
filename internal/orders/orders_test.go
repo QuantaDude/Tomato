@@ -115,16 +115,17 @@ func TestCanView(t *testing.T) {
 
 func TestCanonicalJSONIsStable(t *testing.T) {
 	t.Parallel()
+	restaurant := mustUUID(t, "22222222-2222-2222-2222-222222222222")
 	items := []Item{
 		{Name: "Biryani", Qty: 2, Price: num("250.00")},
 		{Name: "Naan", Qty: 1, Price: num("40.50")},
 	}
 	drop := &Drop{Lat: 28.67, Lng: 77.45}
-	first, err := canonicalJSON(items, drop)
+	first, err := canonicalJSON(restaurant, items, drop)
 	if err != nil {
 		t.Fatalf("canonicalJSON() error = %v", err)
 	}
-	second, err := canonicalJSON(items, drop)
+	second, err := canonicalJSON(restaurant, items, drop)
 	if err != nil {
 		t.Fatalf("canonicalJSON() error = %v", err)
 	}
@@ -132,11 +133,19 @@ func TestCanonicalJSONIsStable(t *testing.T) {
 		t.Fatalf("canonical JSON is not deterministic:\n%s\n%s", first, second)
 	}
 	// a different drop must change the digest input
-	other, err := canonicalJSON(items, &Drop{Lat: 28.68, Lng: 77.45})
+	other, err := canonicalJSON(restaurant, items, &Drop{Lat: 28.68, Lng: 77.45})
 	if err != nil {
 		t.Fatalf("canonicalJSON() error = %v", err)
 	}
 	if string(first) == string(other) {
 		t.Fatal("canonical JSON ignored the drop location")
+	}
+	// a different restaurant must change the digest input
+	other, err = canonicalJSON(mustUUID(t, "55555555-5555-5555-5555-555555555555"), items, drop)
+	if err != nil {
+		t.Fatalf("canonicalJSON() error = %v", err)
+	}
+	if string(first) == string(other) {
+		t.Fatal("canonical JSON ignored the restaurant ID")
 	}
 }

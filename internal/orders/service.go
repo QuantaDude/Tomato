@@ -61,7 +61,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 	}
 	// hash covers the body as sent (drop omitted stays omitted), not the
 	// defaults the server filled in; DECISIONS entry 16
-	canonical, err := canonicalJSON(in.Items, in.Drop)
+	canonical, err := canonicalJSON(in.RestaurantID, in.Items, in.Drop)
 	if err != nil {
 		return Order{}, false, fmt.Errorf("canonicalize request: %w", err)
 	}
