@@ -1,4 +1,4 @@
-# PENDING (Step 6): SSE order tracking answers 501 not_implemented.
+# PENDING (Step 5): SSE order tracking answers 501 not_implemented.
 # It needs the streaming gateway: subscribe before the snapshot, then push
 # snapshot/status/assigned/location events with a 15 s heartbeat
 # (ARCHITECTURE section 8). Once it exists, this connection is a stream, not

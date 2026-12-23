@@ -695,7 +695,7 @@ func readyOrderWithRider(t *testing.T, env *orderTestEnv) orders.Order {
 	order := paidPlacedOrder(t, env)
 	env.mustStatus(t, env.restaurant.Token, order.ID, "ACCEPTED", http.StatusOK)
 	env.mustStatus(t, env.restaurant.Token, order.ID, "READY", http.StatusOK)
-	// dispatch (Step 5) will assign and count the slot; tests set it directly
+	// dispatch (Step 4) will assign and count the slot; tests set it directly
 	env.exec(t, `UPDATE orders SET assigned_rider_id = $1 WHERE id = $2`, env.rider.ID, order.ID)
 	env.exec(t, `UPDATE riders SET active_orders = 1 WHERE id = $1`, env.rider.ID)
 	return order

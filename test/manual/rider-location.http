@@ -1,4 +1,4 @@
-# PENDING (Step 4): POST /api/riders/{id}/location answers 501 not_implemented.
+# PENDING (Step 3): POST /api/riders/{id}/location answers 501 not_implemented.
 # It needs the location ping pipeline: GEOADD riders:geo plus the
 # riders:seen freshness score (ARCHITECTURE section 6). The auth guards in
 # front of the route work today and are exercised below.

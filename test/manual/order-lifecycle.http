@@ -1,8 +1,8 @@
-# The lifecycle file walks the paid flow. The payment webhook is Step 3 and
+# The lifecycle file walks the paid flow. The payment webhook is Step 6 and
 # not implemented, so the paid steps continue from seeded orders: replaying
 # a seeded creation (same key, same body) returns that exact order. The
-# seeded transitions are one-shot — reset the database and re-run
-# `make seed-dev` before a second full pass.
+# seeded transitions are one-shot — run `make reset-seed-dev` before a
+# second full pass; it restores only the seed-owned scenarios.
 
 ### Login as everyone the lifecycle needs
 # expect: 200 x4

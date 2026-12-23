@@ -42,21 +42,33 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 | `order-lifecycle.http` | the paid flow: paid gate, ACCEPTED, READY, pickup, delivery, terminal states, cancellation |
 | `idempotency.http` | replay (200), conflicts on items/restaurant/drop (422), key scoping per customer, price normalization |
 | `authorization.http` | role matrix on create/read/transition, unauthenticated calls |
-| `rider-location.http` | PENDING (Step 4): guards work, the ping itself answers 501 |
-| `dispatch.http` | PENDING (Step 5): guards work, offers answer 501 |
-| `payments.http` | PENDING (Step 3): the webhook answers 501 |
-| `tracking.http` | PENDING (Step 6): SSE, with a curl example for later |
+| `rider-location.http` | PENDING (Step 3): guards work, the ping itself answers 501 |
+| `dispatch.http` | PENDING (Step 4): guards work, offers answer 501 |
+| `payments.http` | PENDING (Step 6): the webhook answers 501 |
+| `tracking.http` | PENDING (Step 5): SSE, with a curl example for later |
 
 ## Caveats
 
 - `order-lifecycle.http` continues from the seeded scenarios (there is no
-  way to pay over HTTP before Step 3): the seeded transitions are one-shot.
-  Reset and reseed — `make down && docker compose down -v && make up`,
-  `sh scripts/migrate.sh up`, `make seed-dev` — before a second full pass.
+  way to pay over HTTP before Step 6): the seeded transitions are one-shot.
+  Before a second full pass run `make reset-seed-dev` — it restores only the
+  records the seed owns to their documented scenarios and leaves everything
+  else (including the orders this suite created) in place. Deleting the
+  whole database for this is never necessary.
+- Seeded fixtures each file consumes or modifies:
+  `order-lifecycle.http` consumes `dev-seed-paid-placed` and
+  `dev-seed-ready-assigned` and modifies them (paid → accepted → ready →
+  picked up → delivered); every other file creates fresh orders with
+  clock-drawn idempotency keys and only reads the seeded accounts
+  (logins) and `http-client.env.json`'s stable UUIDs.
+- Running the Go integration tests does not interfere with this suite:
+  the seed test seeds inside its own throwaway PostgreSQL schema and its
+  own Redis logical database (TEST_SEED_REDIS_DB), never the development
+  database; `make seed-dev` may run before or after either.
 - Concurrent same-key races are covered by the Go integration tests
   (`TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder`,
   `TestConcurrentSameKeyDifferentRestaurants`), not by this suite.
 - `payments.http` cannot demonstrate the signature check yet; the placeholder
   request only proves the route exists and answers 501.
 - SSE tracking is a streaming connection, not request/response; the file
-  contains a `curl -N` example to use once Step 6 lands.
+  contains a `curl -N` example to use once Step 5 lands.

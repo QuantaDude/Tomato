@@ -33,10 +33,13 @@ curl localhost:8080/healthz
 
 `make verify` runs gofmt, vet, build, `go test -race` and
 `scripts/check-comments.sh`. Set `TEST_DATABASE_URL` to also run the
-database-backed tests locally; CI does this for every push. Set
-`TEST_REDIS_ADDR` (or `REDIS_ADDR`) for the seed integration test's Redis
-stage. After `make seed-dev`, the manual API tests in `test/manual/` run
-against the local API; see `test/manual/README.md`.
+database-backed tests locally; CI does this for every push. The seed
+integration test additionally needs a Redis address — `TEST_SEED_REDIS_ADDR`,
+`TEST_REDIS_ADDR` or `REDIS_ADDR` — and runs its Redis assertions in a
+dedicated logical database (`TEST_SEED_REDIS_DB`, default 15) so it never
+touches the application's Redis DB 0; CI sets that variable explicitly. After
+`make seed-dev`, the manual API tests in `test/manual/` run against the local
+API; see `test/manual/README.md`.
 
 ## Development seed
 
@@ -45,12 +48,11 @@ rerunnable dataset: one admin, three customers, three restaurants, eight
 riders with varied capacity, availability, idle time, ignored-offer streaks
 and cooldowns, and six order scenarios (unpaid placed, paid placed, accepted,
 ready, ready with an assigned rider, delivered). It is separate from
-application startup, refuses to run unless `SEED_DEVELOPMENT=true` (the make
-target sets it after sourcing `.env`), and is for development and test
-databases only.
+application startup, never runs during API or worker boot, and is for
+development and test databases only.
 
 | Account | Email | Password |
-| --- | --- | --- |
+| --- | --- |
 | admin | `dev-admin@tomato.local` | `dev-admin` |
 | customers | `dev-customer-1..3@tomato.local` | `dev-customer` |
 | restaurants | `dev-restaurant-1..3@tomato.local` | `dev-restaurant` |
@@ -60,19 +62,43 @@ Passwords are stored as bcrypt hashes. The hashes use bcrypt's minimum cost
 because these are throwaway local accounts with documented passwords (the
 same trade-off as the eval actors); never reuse them anywhere real.
 
+Three guards protect against an accidental run, and every one must pass
+(`cmd/seed`): `SEED_DEVELOPMENT=true` — the make target sets it after
+sourcing `.env` and nothing else ever does; `APP_ENV` unset or one of
+development/dev/test/testing, so a production or staging configuration is
+rejected outright; and `SEED_ALLOWED_DATABASE` naming the exact database the
+connection must report, so a stray `DATABASE_URL` pointing somewhere
+unexpected is refused before a single row is written. All three are
+development-only variables; `.env.example` shows the intended values.
+
 Reruns are safe: users and profiles are upserted under stable UUIDs, orders
 are created through the real `orders.Service` with fixed idempotency keys
-(`dev-seed-*`), transitions go through the real service paths, and
-`active_orders` is reconciled from the live assignments, so a rerun — or
-manual play in between runs — converges on the same state without
-duplicates. Two limitations until their milestones land: order scenarios are
-marked paid directly (the payment webhook is Step 3) and the assigned READY
-order is assigned directly (dispatch is Step 5). Redis receives the
+(`dev-seed-*`), transitions go through the real service paths, and the
+seeded riders' `active_orders` is reconciled from the live assignments, so a
+rerun — or manual play in between runs — converges on the same state without
+duplicates. A rerun never rewinds, though: an order that manual play already
+progressed stays where it is, and records the seed does not own are never
+touched. Two limitations until their milestones land: order scenarios are
+marked paid directly (the payment webhook is Step 6) and the assigned READY
+order is assigned directly (dispatch is Step 4). Redis receives the
 `riders:geo` GEO entries and `riders:seen` freshness scores for the six
 online riders, following the ARCHITECTURE section 6 key scheme; nothing
 reads them until rider ingestion and dispatch are implemented.
 
-Reset the local environment when the seed data itself changes:
+### Restoring the seed scenarios
+
+`make reset-seed-dev` is the explicit way back after manual play progressed
+the seeded orders (a full pass of `order-lifecycle.http`, say). It deletes
+only what the seed owns — the `dev-seed-*` orders with their order events,
+payment events and offers — clears the seeded riders' Redis presence, then
+re-seeds, so the six scenarios, rider assignment and capacity counters are
+exactly as documented again while accounts keep their stable UUIDs and
+passwords. Users, orders, offers, events and Redis keys the seed does not
+own are untouched, and the command demands the same three guards as
+`make seed-dev`. Resetting does not require dropping the database.
+
+Drop and recreate the local environment only when the seed data itself or
+the schema changes:
 
 ```sh
 make down                  # stop the stack
@@ -97,10 +123,10 @@ internal/
   auth/                JWT, middleware, register/login, admin seeding
   httpapi/             Routes, handlers, error envelope, OpenAPI, eval hooks
   orders/              Order domain (Step 2)
-  payments/            Payment domain (Step 3)
-  riders/              Rider domain (Step 4)
-  dispatch/            Dispatch domain service boundary
-  tracking/            Live tracking (Step 6)
+  riders/              Rider domain (Step 3)
+  dispatch/            Dispatch domain service boundary (Step 4)
+  tracking/            Live tracking (Step 5)
+  payments/            Payment domain (Step 6)
   queue/               Queue task definitions
   worker/              Asynq handlers and lifecycle
   seed/                The development dataset itself

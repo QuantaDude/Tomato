@@ -1,4 +1,4 @@
-# PENDING (Step 3): the payment webhook answers 501 not_implemented.
+# PENDING (Step 6): the payment webhook answers 501 not_implemented.
 # It needs the HMAC-SHA256 signature check on "<t>.<body>" (X-Signature,
 # 300 s timestamp window), payment_events insert with ON CONFLICT DO NOTHING,
 # the amount-equals-total check and payment_status updates

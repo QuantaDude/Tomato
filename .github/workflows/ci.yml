@@ -38,6 +38,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://tomato:tomato@localhost:5432/tomato?sslmode=disable
       REDIS_ADDR: localhost:6379
+      # dedicated logical database for the seed integration test, so it never
+      # shares db 0 with the application
+      TEST_SEED_REDIS_DB: 15
       JWT_SECRET: ci-secret-that-is-long-enough-for-hmac-keys
       WEBHOOK_SECRET: whsec_ci_test
 

@@ -1,4 +1,4 @@
-# PENDING (Step 5): offer listing and acceptance answer 501 not_implemented.
+# PENDING (Step 4): offer listing and acceptance answer 501 not_implemented.
 # Dispatch needs the Asynq pipeline: enqueue on READY, eligibility filtering
 # on riders:seen, offer creation with capacity reservation, expiry and
 # cooldown handling (ARCHITECTURE section 7). The rider self-guards in front
