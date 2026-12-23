@@ -31,12 +31,60 @@ curl localhost:8080/healthz
 `scripts/check-comments.sh`. Set `TEST_DATABASE_URL` to also run the
 database-backed tests locally; CI does this for every push.
 
+## Development seed
+
+`make seed-dev` fills the local database and Redis with a deterministic,
+rerunnable dataset: one admin, three customers, three restaurants, eight
+riders with varied capacity, availability, idle time, ignored-offer streaks
+and cooldowns, and six order scenarios (unpaid placed, paid placed, accepted,
+ready, ready with an assigned rider, delivered). It is separate from
+application startup, refuses to run unless `SEED_DEVELOPMENT=true` (the make
+target sets it after sourcing `.env`), and is for development and test
+databases only.
+
+| Account | Email | Password |
+| --- | --- | --- |
+| admin | `dev-admin@tomato.local` | `dev-admin` |
+| customers | `dev-customer-1..3@tomato.local` | `dev-customer` |
+| restaurants | `dev-restaurant-1..3@tomato.local` | `dev-restaurant` |
+| riders | `dev-rider-1..8@tomato.local` | `dev-rider` |
+
+Passwords are stored as bcrypt hashes. The hashes use bcrypt's minimum cost
+because these are throwaway local accounts with documented passwords (the
+same trade-off as the eval actors); never reuse them anywhere real.
+
+Reruns are safe: users and profiles are upserted under stable UUIDs, orders
+are created through the real `orders.Service` with fixed idempotency keys
+(`dev-seed-*`), transitions go through the real service paths, and
+`active_orders` is reconciled from the live assignments, so a rerun — or
+manual play in between runs — converges on the same state without
+duplicates. Two limitations until their milestones land: order scenarios are
+marked paid directly (the payment webhook is Step 3) and the assigned READY
+order is assigned directly (dispatch is Step 5). Redis receives the
+`riders:geo` GEO entries and `riders:seen` freshness scores for the six
+online riders, following the ARCHITECTURE section 6 key scheme; nothing
+reads them until rider ingestion and dispatch are implemented.
+
+Reset the local environment when the seed data itself changes:
+
+```sh
+make down                  # stop the stack
+docker compose down -v     # also drop the postgres volume
+make up
+sh scripts/migrate.sh up
+make seed-dev
+```
+
+Without Docker: drop and recreate the `tomato` database, apply the
+migrations, then run `make seed-dev` again.
+
 ## Repository layout
 
 ```text
 cmd/
   api/                 HTTP API entry point, admin seeding
   worker/              Asynq worker entry point
+  seed/                Development dataset entry point (make seed-dev)
 internal/
   config/              Environment configuration
   auth/                JWT, middleware, register/login, admin seeding
@@ -48,6 +96,7 @@ internal/
   tracking/            Live tracking (Step 6)
   queue/               Queue task definitions
   worker/              Asynq handlers and lifecycle
+  seed/                The development dataset itself
   platform/
     postgres/           PostgreSQL connection and withTx
     redis/              Redis connection

@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker test race vet fmt verify tidy migrate-up migrate-down
+.PHONY: up down logs api worker seed-dev test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -14,6 +14,12 @@ api:
 
 worker:
 	go run ./cmd/worker
+
+# Development-only dataset. Sources .env when present, then requires the
+# seed's own opt-in flag so it can never run against a stray database.
+seed-dev:
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	SEED_DEVELOPMENT=true go run ./cmd/seed
 
 test:
 	go test ./...
