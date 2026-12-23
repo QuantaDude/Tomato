@@ -9,8 +9,8 @@ middleware with role and ownership guards), seeded admin, eval actors, and
 the order flow — idempotent creation whose request hash includes the
 restaurant, the transition table with role and payment gates, order events.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). Steps 3 to 8 build payments, locations,
-dispatch, tracking and support on top.
+manual suite (`test/manual/`). Steps 3 to 8 build locations, dispatch, payments,
+tracking and support on top.
 
 ## Stack
 
