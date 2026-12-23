@@ -1,0 +1,316 @@
+package orders
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/platform/postgres"
+)
+
+var (
+	ErrNotFound         = errors.New("order not found")
+	ErrForbidden        = errors.New("actor is not allowed on this order")
+	ErrKeyReused        = errors.New("idempotency key was used with a different body")
+	ErrPaymentNeeded    = errors.New("payment required before acceptance")
+	ErrNoCustomer       = errors.New("customer profile is missing")
+	ErrRestaurantGone   = errors.New("restaurant does not exist")
+	ErrConcurrentChange = errors.New("order changed under the transition")
+)
+
+// DefaultPrepTime defines promised_at = created_at + 15 min (section 8).
+const DefaultPrepTime = 15 * time.Minute
+
+type Service struct {
+	db *pgxpool.Pool
+}
+
+func NewService(db *pgxpool.Pool) *Service {
+	return &Service{db: db}
+}
+
+// CreateInput is the validated request; drop nil means the customer's
+// stored location.
+type CreateInput struct {
+	CustomerID   uuid.UUID
+	RestaurantID uuid.UUID
+	Items        []Item
+	Drop         *Drop
+}
+
+// Create is the idempotent order creation from ARCHITECTURE section 5:
+// ON CONFLICT DO NOTHING, then compare request_hash. created is false on a
+// replay of the same body; ErrKeyReused means the same key with a new body.
+func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order Order, created bool, err error) {
+	if s.db == nil {
+		return Order{}, false, ErrNoCustomer
+	}
+	total, err := totalCents(in.Items)
+	if err != nil {
+		return Order{}, false, err
+	}
+	// hash covers the body as sent (drop omitted stays omitted), not the
+	// defaults the server filled in; DECISIONS entry 16
+	canonical, err := canonicalJSON(in.Items, in.Drop)
+	if err != nil {
+		return Order{}, false, fmt.Errorf("canonicalize request: %w", err)
+	}
+	sum := sha256.Sum256(canonical)
+	digest := hex.EncodeToString(sum[:])
+
+	err = postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
+		var lat, lng float64
+		if err := tx.QueryRow(ctx,
+			`SELECT lat, lng FROM customers WHERE id = $1`, in.CustomerID).
+			Scan(&lat, &lng); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNoCustomer
+			}
+			return fmt.Errorf("load customer: %w", err)
+		}
+		drop := in.Drop
+		if drop == nil {
+			drop = &Drop{Lat: lat, Lng: lng}
+		}
+
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `
+			INSERT INTO orders (customer_id, restaurant_id, idempotency_key,
+			                    request_hash, items, total,
+			                    delivery_lat, delivery_lng, promised_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + $9::interval)
+			ON CONFLICT (customer_id, idempotency_key) DO NOTHING
+			RETURNING id`,
+			in.CustomerID, in.RestaurantID, key, digest,
+			in.Items, formatCents(total), drop.Lat, drop.Lng,
+			fmt.Sprintf("%d seconds", int64(DefaultPrepTime/time.Second))).Scan(&id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			// a concurrent or earlier request used this key: compare hashes
+			stored, hashErr := storedHash(ctx, tx, in.CustomerID, key)
+			if hashErr != nil {
+				return hashErr
+			}
+			if stored != digest {
+				return ErrKeyReused
+			}
+			order, err = orderByKey(ctx, tx, in.CustomerID, key)
+			return err
+		case err != nil:
+			if isFKViolation(err) {
+				return ErrRestaurantGone
+			}
+			return fmt.Errorf("insert order: %w", err)
+		}
+
+		created = true
+		var loadErr error
+		order, loadErr = orderByKey(ctx, tx, in.CustomerID, key)
+		if loadErr != nil {
+			return loadErr
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO order_events (order_id, event_type, actor_id, payload)
+			 VALUES ($1, 'created', $2, $3::jsonb)`,
+			id, in.CustomerID, fmt.Sprintf(`{"idempotency_key":%q}`, key))
+		return err
+	})
+	if err != nil {
+		return Order{}, false, err
+	}
+	return order, created, nil
+}
+
+// storedHash reads request_hash on the creation transaction.
+func storedHash(ctx context.Context, tx pgx.Tx, customer uuid.UUID, key string) (string, error) {
+	var stored string
+	err := tx.QueryRow(ctx,
+		`SELECT request_hash FROM orders WHERE customer_id = $1 AND idempotency_key = $2`,
+		customer, key).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// the conflicting insert aborted after all; the caller retries
+		return "", ErrNotFound
+	}
+	return stored, err
+}
+
+// Get loads one order by id.
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (Order, error) {
+	if s.db == nil {
+		return Order{}, ErrNotFound
+	}
+	order, err := scanOrder(s.db.QueryRow(ctx, orderQuery+` WHERE id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Order{}, ErrNotFound
+	}
+	return order, err
+}
+
+const orderQuery = `
+	SELECT id, customer_id, restaurant_id, assigned_rider_id, status,
+	       payment_status, items, total, delivery_lat, delivery_lng,
+	       promised_at, ready_at, created_at, updated_at
+	  FROM orders`
+
+func orderByKey(ctx context.Context, tx pgx.Tx, customer uuid.UUID, key string) (Order, error) {
+	return scanOrder(tx.QueryRow(ctx, orderQuery+`
+		WHERE customer_id = $1 AND idempotency_key = $2`, customer, key))
+}
+
+func scanOrder(row pgx.Row) (Order, error) {
+	var order Order
+	var items []byte
+	err := row.Scan(&order.ID, &order.CustomerID, &order.RestaurantID,
+		&order.AssignedRiderID, &order.Status, &order.PaymentStatus,
+		&items, &order.Total, &order.DeliveryLat, &order.DeliveryLng,
+		&order.PromisedAt, &order.ReadyAt, &order.CreatedAt, &order.UpdatedAt)
+	if err != nil {
+		return Order{}, err
+	}
+	if len(items) > 0 {
+		if err := json.Unmarshal(items, &order.Items); err != nil {
+			return Order{}, fmt.Errorf("decode items: %w", err)
+		}
+	}
+	return order, nil
+}
+
+// TransitionInput identifies the caller and the target status.
+type TransitionInput struct {
+	OrderID uuid.UUID
+	ActorID uuid.UUID
+	Role    auth.Role
+	To      Status
+}
+
+// Transition applies the Go table under SELECT ... FOR UPDATE (lock order:
+// order first), after checking roles, ownership and the paid gate. Every
+// transition writes order_events and releases a finished rider's slot.
+func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Order, err error) {
+	if s.db == nil {
+		return Order{}, ErrNotFound
+	}
+	var items []byte
+	err = postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, orderQuery+` WHERE id = $1 FOR UPDATE`, in.OrderID)
+		if err := row.Scan(&order.ID, &order.CustomerID, &order.RestaurantID,
+			&order.AssignedRiderID, &order.Status, &order.PaymentStatus,
+			&items, &order.Total, &order.DeliveryLat, &order.DeliveryLng,
+			&order.PromisedAt, &order.ReadyAt, &order.CreatedAt, &order.UpdatedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("lock order: %w", err)
+		}
+
+		roles, err := AllowedRoles(order.Status, in.To)
+		var illegal *ErrIllegalTransition
+		if errors.As(err, &illegal) {
+			return illegal
+		}
+		if !roleIn(roles, in.Role) || !ownsOrder(&order, in.Role, in.ActorID) {
+			return ErrForbidden
+		}
+		if order.Status == StatusPlaced && in.To == StatusAccepted &&
+			order.PaymentStatus != PaymentSucceeded && order.PaymentStatus != PaymentRefunded {
+			return ErrPaymentNeeded
+		}
+
+		from := order.Status
+		if err := updateStatus(ctx, tx, &order, from, in.To); err != nil {
+			return err
+		}
+		if err := recordEvent(ctx, tx, order.ID, in.ActorID, from, in.To); err != nil {
+			return err
+		}
+		return releaseSlot(ctx, tx, order.AssignedRiderID, in.To)
+	})
+	if err != nil {
+		return Order{}, err
+	}
+	if len(items) > 0 {
+		if err := json.Unmarshal(items, &order.Items); err != nil {
+			return Order{}, fmt.Errorf("decode items: %w", err)
+		}
+	}
+	return order, nil
+}
+
+// updateStatus pins the from-status so even a lost FOR UPDATE cannot apply
+// an illegal edge, and refreshes the returned row from RETURNING.
+func updateStatus(ctx context.Context, tx pgx.Tx, order *Order, from, to Status) error {
+	err := tx.QueryRow(ctx, `
+		UPDATE orders SET status = $1, updated_at = now(),
+		                  ready_at = CASE WHEN $1 = 'READY' THEN now() ELSE ready_at END
+		 WHERE id = $2 AND status = $3
+		 RETURNING updated_at, ready_at`,
+		string(to), order.ID, string(from)).
+		Scan(&order.UpdatedAt, &order.ReadyAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrConcurrentChange
+	}
+	if err != nil {
+		return fmt.Errorf("update order status: %w", err)
+	}
+	order.Status = to
+	return nil
+}
+
+func recordEvent(ctx context.Context, tx pgx.Tx, orderID, actor uuid.UUID, from, to Status) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO order_events (order_id, event_type, actor_id, payload)
+		VALUES ($1, 'status_changed', $2, $3::jsonb)`,
+		orderID, actor, fmt.Sprintf(`{"from":%q,"to":%q}`, from, to))
+	return err
+}
+
+// releaseSlot decrements active_orders for the rider of a finished order.
+// The active_orders > 0 guard plus the riders CHECK keep the count at zero
+// even if dispatch (Step 5) ever double-releases.
+func releaseSlot(ctx context.Context, tx pgx.Tx, rider *uuid.UUID, to Status) error {
+	if rider == nil || (to != StatusDelivered && to != StatusCancelled) {
+		return nil
+	}
+	_, err := tx.Exec(ctx,
+		`UPDATE riders SET active_orders = active_orders - 1
+		  WHERE id = $1 AND active_orders > 0`, *rider)
+	return err
+}
+
+func ownsOrder(order *Order, role auth.Role, actor uuid.UUID) bool {
+	switch role {
+	case auth.RoleAdmin:
+		return true
+	case auth.RoleCustomer:
+		return order.CustomerID == actor
+	case auth.RoleRestaurant:
+		return order.RestaurantID == actor
+	case auth.RoleRider:
+		return order.AssignedRiderID != nil && *order.AssignedRiderID == actor
+	}
+	return false
+}
+
+func roleIn(roles []auth.Role, role auth.Role) bool {
+	for _, allowed := range roles {
+		if allowed == role {
+			return true
+		}
+	}
+	return false
+}
+
+func isFKViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
