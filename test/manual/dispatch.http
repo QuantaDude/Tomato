@@ -1,0 +1,75 @@
+# PENDING (Step 5): offer listing and acceptance answer 501 not_implemented.
+# Dispatch needs the Asynq pipeline: enqueue on READY, eligibility filtering
+# on riders:seen, offer creation with capacity reservation, expiry and
+# cooldown handling (ARCHITECTURE section 7). The rider self-guards in front
+# of the routes work today and are exercised below.
+
+### Login as the seeded rider 1
+# expect: 200
+# @name loginRider
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{riderEmail}}", "password": "{{riderPassword}}"}
+
+> {%
+  client.global.set("riderToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as a customer for the role check
+# expect: 200
+# @name loginCustomer
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customerToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Offer list without a token
+# expect: 401 unauthenticated
+GET {{baseUrl}}/api/riders/{{rider1Id}}/offers
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### Offer list with the wrong role (customer)
+# expect: 403 forbidden
+GET {{baseUrl}}/api/riders/{{rider1Id}}/offers
+Authorization: Bearer {{customerToken}}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### Offer list for another rider's id
+# expect: 403 forbidden (riders may only list their own offers)
+GET {{baseUrl}}/api/riders/{{rider5Id}}/offers
+Authorization: Bearer {{riderToken}}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### Offer list by the rider themselves: the endpoint is pending
+# expect: 501 not_implemented
+GET {{baseUrl}}/api/riders/{{rider1Id}}/offers
+Authorization: Bearer {{riderToken}}
+
+> {%
+  client.test("status is 501", () => client.assert(response.status === 501));
+%}
+
+### Offer acceptance: the endpoint is pending
+# expect: 501 not_implemented (guards run first: 401/403 apply as above)
+POST {{baseUrl}}/api/riders/{{rider1Id}}/offers/123e4567-e89b-12d3-a456-426614174000/accept
+Authorization: Bearer {{riderToken}}
+
+> {%
+  client.test("status is 501", () => client.assert(response.status === 501));
+%}

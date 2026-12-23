@@ -1,0 +1,23 @@
+# PENDING (Step 3): the payment webhook answers 501 not_implemented.
+# It needs the HMAC-SHA256 signature check on "<t>.<body>" (X-Signature,
+# 300 s timestamp window), payment_events insert with ON CONFLICT DO NOTHING,
+# the amount-equals-total check and payment_status updates
+# (ARCHITECTURE section 9). Until then there is no way to pay an order over
+# HTTP; the development seed marks its scenarios paid directly.
+
+### The webhook endpoint is pending (no auth: the HMAC is the auth)
+# expect: 501 not_implemented
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: t=1,v=placeholder-signature
+
+{
+  "event_id": "123e4567-e89b-12d3-a456-426614174111",
+  "order_id": "123e4567-e89b-12d3-a456-426614174222",
+  "amount": 250.00,
+  "status": "SUCCEEDED"
+}
+
+> {%
+  client.test("status is 501", () => client.assert(response.status === 501));
+%}

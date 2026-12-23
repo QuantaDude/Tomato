@@ -1,0 +1,77 @@
+# PENDING (Step 4): POST /api/riders/{id}/location answers 501 not_implemented.
+# It needs the location ping pipeline: GEOADD riders:geo plus the
+# riders:seen freshness score (ARCHITECTURE section 6). The auth guards in
+# front of the route work today and are exercised below.
+
+### Login as the seeded rider 1
+# expect: 200
+# @name loginRider
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{riderEmail}}", "password": "{{riderPassword}}"}
+
+> {%
+  client.global.set("riderToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as a customer for the role check
+# expect: 200
+# @name loginCustomer
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customerToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Location ping without a token
+# expect: 401 unauthenticated
+POST {{baseUrl}}/api/riders/{{rider1Id}}/location
+Content-Type: application/json
+
+{"lat": 28.6135, "lng": 77.2095}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### Location ping with the wrong role (customer)
+# expect: 403 forbidden
+POST {{baseUrl}}/api/riders/{{rider1Id}}/location
+Authorization: Bearer {{customerToken}}
+Content-Type: application/json
+
+{"lat": 28.6135, "lng": 77.2095}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### Location ping for another rider's id
+# expect: 403 forbidden (riders may only ping their own id)
+POST {{baseUrl}}/api/riders/{{rider5Id}}/location
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"lat": 28.6135, "lng": 77.2095}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### Location ping by the rider themselves: the endpoint is pending
+# expect: 501 not_implemented
+POST {{baseUrl}}/api/riders/{{rider1Id}}/location
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"lat": 28.6135, "lng": 77.2095}
+
+> {%
+  client.test("status is 501", () => client.assert(response.status === 501));
+%}

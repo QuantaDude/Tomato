@@ -1,0 +1,202 @@
+### Login as all four roles
+# expect: 200 x4
+# @name loginCustomer
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customerToken", response.body.token);
+  client.global.set("customerId", response.body.id);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginRestaurant
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{restaurantEmail}}", "password": "{{restaurantPassword}}"}
+
+> {%
+  client.global.set("restaurantToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginRider
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{riderEmail}}", "password": "{{riderPassword}}"}
+
+> {%
+  client.global.set("riderToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginAdmin
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{adminEmail}}", "password": "{{adminPassword}}"}
+
+> {%
+  client.global.set("adminToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Only customers create orders
+# expect: 201
+# @name create
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{customerToken}}
+Idempotency-Key: manual-authz-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.global.set("orderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### A restaurant cannot create orders
+# expect: 403 forbidden
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{restaurantToken}}
+Idempotency-Key: manual-authz-rest-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### A rider cannot create orders
+# expect: 403 forbidden
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{riderToken}}
+Idempotency-Key: manual-authz-rider-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### An unauthenticated create
+# expect: 401 unauthenticated
+POST {{baseUrl}}/api/orders
+Idempotency-Key: manual-authz-none-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### The owner customer reads the order
+# expect: 200
+GET {{baseUrl}}/api/orders/{{orderId}}
+Authorization: Bearer {{customerToken}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### The owning restaurant reads it
+# expect: 200
+GET {{baseUrl}}/api/orders/{{orderId}}
+Authorization: Bearer {{restaurantToken}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### An admin reads it
+# expect: 200
+GET {{baseUrl}}/api/orders/{{orderId}}
+Authorization: Bearer {{adminToken}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### An unassigned rider cannot read it
+# expect: 403 forbidden
+GET {{baseUrl}}/api/orders/{{orderId}}
+Authorization: Bearer {{riderToken}}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+###
+# expect: 200
+# @name loginRestaurant2
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{restaurant2Email}}", "password": "{{restaurantPassword}}"}
+
+> {%
+  client.global.set("restaurant2Token", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### A foreign restaurant cannot accept it
+# expect: 403 forbidden (this order belongs to restaurant 1)
+POST {{baseUrl}}/api/orders/{{orderId}}/status
+Authorization: Bearer {{restaurant2Token}}
+Content-Type: application/json
+
+{"status": "ACCEPTED"}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### A rider cannot move an order they are not assigned to
+# expect: 403 forbidden
+POST {{baseUrl}}/api/orders/{{orderId}}/status
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### The admin cancels the order (admin may cancel until PICKED_UP)
+# expect: 200 CANCELLED
+POST {{baseUrl}}/api/orders/{{orderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}

@@ -1,0 +1,202 @@
+### Login as the seeded customer to place orders
+# expect: 200
+# @name login
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{customerEmail}}",
+  "password": "{{customerPassword}}"
+}
+
+> {%
+  client.global.set("token", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Create an order with an explicit delivery location
+# expect: 201, total 250.00, delivery matches the drop
+# @name create
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [
+    {"name": "Biryani", "qty": 1, "price": 250.00}
+  ],
+  "drop": {"lat": 28.6150, "lng": 77.2150}
+}
+
+> {%
+  client.global.set("orderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Create an order without a drop: the customer's stored location is used
+# expect: 201, delivery near 28.62/77.21 (the seeded customer profile)
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [
+    {"name": "Naan", "qty": 2, "price": 40.50}
+  ]
+}
+
+> {%
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Validation: missing Idempotency-Key
+# expect: 400 missing_idempotency_key
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: unknown restaurant
+# expect: 400 validation_failed (fields: restaurant_id)
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "123e4567-e89b-12d3-a456-426614174000",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: no items
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": []
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: three-decimal price
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.005}]
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: half-filled drop (lng missing)
+# expect: 400 validation_failed — a drop must carry both coordinates
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}],
+  "drop": {"lat": 28.61}
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: trailing JSON value
+# expect: 400 validation_failed — one JSON value per body
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+{"another": "value"}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Validation: JSON null price
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-order-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": null}]
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Load the created order as its owner
+# expect: 200, id matches {{orderId}}
+GET {{baseUrl}}/api/orders/{{orderId}}
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Load an order without a token
+# expect: 401 unauthenticated
+GET {{baseUrl}}/api/orders/{{orderId}}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### Load an order with a non-UUID path
+# expect: 400 validation_failed
+GET {{baseUrl}}/api/orders/not-a-uuid
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Load a nonexistent order
+# expect: 404 not_found
+GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174999
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 404", () => client.assert(response.status === 404));
+%}

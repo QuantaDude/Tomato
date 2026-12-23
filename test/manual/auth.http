@@ -1,0 +1,129 @@
+### Register a fresh customer (unique email via $timestamp)
+# expect: 201 {"id":"<uuid>","role":"customer"}
+# @name register
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "manual-{{$timestamp}}@tomato.test",
+  "password": "manual-test-pass-1",
+  "role": "customer",
+  "name": "Manual Tester"
+}
+
+> {%
+  client.global.set("freshId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Register with an invalid email
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "not-an-email",
+  "password": "manual-test-pass-1",
+  "role": "customer",
+  "name": "Bad Email"
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Register with a short password
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "manual-{{$timestamp}}@tomato.test",
+  "password": "short",
+  "role": "customer",
+  "name": "Short Password"
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Register with a disallowed role
+# expect: 400 validation_failed (admin can never self-register)
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "manual-{{$timestamp}}@tomato.test",
+  "password": "manual-test-pass-1",
+  "role": "admin",
+  "name": "Nope"
+}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Duplicate registration: the same seeded email again
+# expect: 409 email_taken
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{customerEmail}}",
+  "password": "some-other-pass-1",
+  "role": "customer",
+  "name": "Duplicate"
+}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}
+
+### Login with a seeded development account
+# expect: 200 {"token","id","role":"customer"}
+# @name login
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{customerEmail}}",
+  "password": "{{customerPassword}}"
+}
+
+> {%
+  client.global.set("token", response.body.token);
+  client.global.set("customerId", response.body.id);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login with a wrong password
+# expect: 401 unauthenticated
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{customerEmail}}",
+  "password": "wrong-password"
+}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### Who am I: the captured token round-trips
+# expect: 200 {"id": matches the login id,"role":"customer"}
+GET {{baseUrl}}/api/me
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Who am I without a token
+# expect: 401 unauthenticated
+GET {{baseUrl}}/api/me
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}

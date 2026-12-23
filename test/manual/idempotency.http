@@ -1,0 +1,158 @@
+### Login as the seeded customer (and draw this run's key pair)
+# expect: 200
+# @name login
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("token", response.body.token);
+  client.global.set("key", "manual-idem-" + Date.now());
+  client.global.set("normKey", "manual-idem-norm-" + Date.now());
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as a second seeded customer
+# expect: 200
+# @name login2
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customer2Email}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("token2", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Create an order with this run's key
+# expect: 201
+# @name create
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 2, "price": 250.00}]
+}
+
+> {%
+  client.global.set("orderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Replay: same key, same body, same restaurant
+# expect: 200 with the same order id and total 500.00
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 2, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Same key, different items
+# expect: 422 idempotency_key_reused
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 1, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 422", () => client.assert(response.status === 422));
+%}
+
+### Same key, different restaurant (regression: the hash includes it)
+# expect: 422 idempotency_key_reused
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant2Id}}",
+  "items": [{"name": "Biryani", "qty": 2, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 422", () => client.assert(response.status === 422));
+%}
+
+### Same key, different delivery location
+# expect: 422 idempotency_key_reused
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 2, "price": 250.00}],
+  "drop": {"lat": 28.61, "lng": 77.21}
+}
+
+> {%
+  client.test("status is 422", () => client.assert(response.status === 422));
+%}
+
+### Same key, different customer: keys are scoped per customer
+# expect: 201 (a brand new order, different id)
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token2}}
+Idempotency-Key: {{key}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Biryani", "qty": 2, "price": 250.00}]
+}
+
+> {%
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Normalized prices hash the same: 40.5 equals 40.50
+# expect: 201
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{normKey}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Naan", "qty": 1, "price": 40.5}]
+}
+
+> {%
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### Replay with the two-decimal spelling
+# expect: 200 replay (the canonical hash normalized 40.5 to 40.50)
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: {{normKey}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Naan", "qty": 1, "price": 40.50}]
+}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}

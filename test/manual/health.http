@@ -1,0 +1,31 @@
+### Liveness: the API process answers without any dependency
+# expect: 200 {"status":"ok"}
+GET {{baseUrl}}/healthz
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Readiness: Postgres and Redis are reachable
+# expect: 200 {"status":"ready"}, or 503 not_ready when a dependency is down
+GET {{baseUrl}}/readyz
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Swagger UI
+# expect: 200 text/html
+GET {{baseUrl}}/docs
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### The OpenAPI contract itself
+# expect: 200 application/yaml
+GET {{baseUrl}}/openapi.yaml
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}

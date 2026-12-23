@@ -1,0 +1,273 @@
+# The lifecycle file walks the paid flow. The payment webhook is Step 3 and
+# not implemented, so the paid steps continue from seeded orders: replaying
+# a seeded creation (same key, same body) returns that exact order. The
+# seeded transitions are one-shot — reset the database and re-run
+# `make seed-dev` before a second full pass.
+
+### Login as everyone the lifecycle needs
+# expect: 200 x4
+# @name loginCustomer
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customer2Email}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customerToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginRestaurant
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{restaurantEmail}}", "password": "{{restaurantPassword}}"}
+
+> {%
+  client.global.set("restaurantToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginRider
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{rider5Email}}", "password": "{{riderPassword}}"}
+
+> {%
+  client.global.set("riderToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200
+# @name loginAdmin
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{adminEmail}}", "password": "{{adminPassword}}"}
+
+> {%
+  client.global.set("adminToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Place a fresh unpaid order
+# expect: 201 PLACED, payment_status PENDING
+# @name freshOrder
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{customerToken}}
+Idempotency-Key: manual-lifecycle-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Masala Dosa", "qty": 1, "price": 120.00}]
+}
+
+> {%
+  client.global.set("freshOrderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### The restaurant cannot accept an unpaid order
+# expect: 409 payment_required
+POST {{baseUrl}}/api/orders/{{freshOrderId}}/status
+Authorization: Bearer {{restaurantToken}}
+Content-Type: application/json
+
+{"status": "ACCEPTED"}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}
+
+### An illegal jump is 409 even for admin
+# expect: 409 invalid_transition
+POST {{baseUrl}}/api/orders/{{freshOrderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{"status": "DELIVERED"}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}
+
+### Replay the seeded paid order (same key, same body, same customer)
+# expect: 200 with the seeded order, payment_status SUCCEEDED
+# @name paidOrder
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{customerToken}}
+Idempotency-Key: dev-seed-paid-placed
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [
+    {"name": "Butter Chicken", "qty": 1, "price": 320.00},
+    {"name": "Garlic Naan", "qty": 4, "price": 45.00}
+  ]
+}
+
+> {%
+  client.global.set("paidOrderId", response.body.id);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### The restaurant accepts the paid order
+# expect: 200 ACCEPTED
+POST {{baseUrl}}/api/orders/{{paidOrderId}}/status
+Authorization: Bearer {{restaurantToken}}
+Content-Type: application/json
+
+{"status": "ACCEPTED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### The restaurant marks it READY
+# expect: 200 READY, ready_at set
+POST {{baseUrl}}/api/orders/{{paidOrderId}}/status
+Authorization: Bearer {{restaurantToken}}
+Content-Type: application/json
+
+{"status": "READY"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as customer 3 and replay the seeded assigned order
+# expect: 200 with the seeded READY order, assigned_rider_id set
+# @name assignedOrder
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customer3Email}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customer3Token", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 200 with the seeded order (idempotent replay)
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{customer3Token}}
+Idempotency-Key: dev-seed-ready-assigned
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant2Id}}",
+  "items": [
+    {"name": "Rogan Josh", "qty": 1, "price": 380.00},
+    {"name": "Jeera Rice", "qty": 1, "price": 140.00}
+  ]
+}
+
+> {%
+  client.global.set("assignedOrderId", response.body.id);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as an unassigned rider
+# expect: 200
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{riderEmail}}", "password": "{{riderPassword}}"}
+
+> {%
+  client.global.set("otherRiderToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### A rider who is not assigned cannot pick it up
+# expect: 403 forbidden (the order belongs to dev-rider-5)
+POST {{baseUrl}}/api/orders/{{assignedOrderId}}/status
+Authorization: Bearer {{otherRiderToken}}
+Content-Type: application/json
+
+{"status": "PICKED_UP"}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### The assigned rider picks it up
+# expect: 200 PICKED_UP
+POST {{baseUrl}}/api/orders/{{assignedOrderId}}/status
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"status": "PICKED_UP"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Nobody can cancel after pickup (DECISIONS 4)
+# expect: 409 invalid_transition
+POST {{baseUrl}}/api/orders/{{assignedOrderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}
+
+### The assigned rider delivers it (this releases the rider slot)
+# expect: 200 DELIVERED
+POST {{baseUrl}}/api/orders/{{assignedOrderId}}/status
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"status": "DELIVERED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### A delivered order is terminal
+# expect: 409 invalid_transition
+POST {{baseUrl}}/api/orders/{{assignedOrderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{"status": "PLACED"}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}
+
+### The customer cancels a fresh unpaid order
+# expect: 200 CANCELLED
+POST {{baseUrl}}/api/orders/{{freshOrderId}}/status
+Authorization: Bearer {{customerToken}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Cancelling twice is 409
+# expect: 409 invalid_transition
+POST {{baseUrl}}/api/orders/{{freshOrderId}}/status
+Authorization: Bearer {{customerToken}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+%}

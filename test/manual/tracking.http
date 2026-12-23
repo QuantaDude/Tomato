@@ -1,0 +1,62 @@
+# PENDING (Step 6): SSE order tracking answers 501 not_implemented.
+# It needs the streaming gateway: subscribe before the snapshot, then push
+# snapshot/status/assigned/location events with a 15 s heartbeat
+# (ARCHITECTURE section 8). Once it exists, this connection is a stream, not
+# a request/response pair, so run it with curl (EventSource semantics):
+#
+#   curl -N -H "Authorization: Bearer <token>" \
+#     {{baseUrl}}/api/orders/<order-id>/track
+#
+# EventSource cannot set headers, so the route will also accept
+# ?access_token=<token> on the query string; keep tokens out of logs.
+
+### Login as the seeded customer
+# expect: 200
+# @name login
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("token", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Tracking for a real order id: the endpoint is pending
+# expect: 501 not_implemented (customers and admins may call it)
+GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 501", () => client.assert(response.status === 501));
+%}
+
+### Tracking without a token
+# expect: 401 unauthenticated
+GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+%}
+
+### Login as a restaurant for the role check
+# expect: 200
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{restaurantEmail}}", "password": "{{restaurantPassword}}"}
+
+> {%
+  client.global.set("restaurantToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+###
+# expect: 403 forbidden
+GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
+Authorization: Bearer {{restaurantToken}}
+
+> {%
+  client.test("status is 403", () => client.assert(response.status === 403));
+%}
