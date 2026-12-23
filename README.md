@@ -4,9 +4,13 @@ Order dispatch and live rider tracking backend made in Golang, with a React fron
 
 ## Status
 
-Step 1 of `docs/MILESTONES.md` is done: auth (register, login, JWT middleware
-with role and ownership guards), seeded admin, eval actors, `make verify`,
-and CI with Postgres and Redis. Steps 2 to 8 build the order flow on top.
+Steps 1 and 2 of `docs/MILESTONES.md` are done: auth (register, login, JWT
+middleware with role and ownership guards), seeded admin, eval actors, and
+the order flow — idempotent creation whose request hash includes the
+restaurant, the transition table with role and payment gates, order events.
+Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
+manual suite (`test/manual/`). Steps 3 to 8 build payments, locations,
+dispatch, tracking and support on top.
 
 ## Stack
 
@@ -29,7 +33,10 @@ curl localhost:8080/healthz
 
 `make verify` runs gofmt, vet, build, `go test -race` and
 `scripts/check-comments.sh`. Set `TEST_DATABASE_URL` to also run the
-database-backed tests locally; CI does this for every push.
+database-backed tests locally; CI does this for every push. Set
+`TEST_REDIS_ADDR` (or `REDIS_ADDR`) for the seed integration test's Redis
+stage. After `make seed-dev`, the manual API tests in `test/manual/` run
+against the local API; see `test/manual/README.md`.
 
 ## Development seed
 

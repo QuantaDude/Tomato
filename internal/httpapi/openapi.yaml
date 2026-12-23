@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Tomato API
-  version: 0.2.0
+  version: 0.3.0
   description: Order dispatch and live rider tracking backend. Implementation is in progress.
 servers:
   - url: http://localhost:8080
@@ -140,7 +140,10 @@ paths:
               type: object
               required: [status]
               properties:
-                status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+                status:
+                  type: string
+                  enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+                  description: No transition targets PLACED, so requesting it is a 409
       responses:
         '200':
           description: Status updated; returns the order
@@ -174,6 +177,8 @@ paths:
   /api/orders/{id}/track:
     get:
       summary: Subscribe to live order updates using Server-Sent Events
+      description: PENDING (Step 6) — currently answers 501 not_implemented;
+        the SSE contract below is the target shape.
       parameters:
         - $ref: '#/components/parameters/OrderID'
       responses:
@@ -184,9 +189,12 @@ paths:
               schema: { type: string }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
+      description: PENDING (Step 4) — currently answers 501 not_implemented;
+        the guards (rider role, self id) are already enforced.
       parameters:
         - $ref: '#/components/parameters/RiderID'
       requestBody:
@@ -204,9 +212,12 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
+      description: PENDING (Step 5) — currently answers 501 not_implemented;
+        the guards (rider role, self id) are already enforced.
       parameters:
         - $ref: '#/components/parameters/RiderID'
       responses:
@@ -229,9 +240,12 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a dispatch offer
+      description: PENDING (Step 5) — currently answers 501 not_implemented;
+        the guards (rider role, self id) are already enforced.
       parameters:
         - $ref: '#/components/parameters/RiderID'
         - name: offerId
@@ -245,10 +259,13 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { description: Offer expired or capacity unavailable }
         '410': { description: Offer already expired }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/payments/webhook:
     post:
       security: []
       summary: Receive a signed payment webhook
+      description: PENDING (Step 3) — currently answers 501 not_implemented;
+        the signature scheme below is the target.
       parameters:
         - in: header
           name: X-Signature
@@ -273,9 +290,11 @@ paths:
       responses:
         '200': { description: Webhook accepted or already processed }
         '400': { description: Invalid signature or body }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/support/ask:
     post:
       summary: Ask an order support question grounded in live order data
+      description: PENDING (Step 7) — currently answers 501 not_implemented.
       requestBody:
         required: true
         content:
@@ -291,6 +310,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/eval/actors:
     post:
       security: []
@@ -386,6 +406,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    NotImplemented:
+      description: The route exists but its milestone is not implemented yet
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   parameters:
     OrderID:
       name: id
@@ -431,7 +456,7 @@ components:
         status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
         payment_status: { type: string, enum: [PENDING, SUCCEEDED, FAILED, REFUND_REQUIRED, REFUNDED] }
         items: { type: array, items: { $ref: '#/components/schemas/OrderItem' } }
-        total: { type: number, minimum: 0, description: Computed server-side from the items; NUMERIC(12,2) }
+        total: { type: number, minimum: 0, maximum: 9999999999.99, description: Computed server-side from the items; NUMERIC(12,2) }
         delivery_lat: { type: number, minimum: -90, maximum: 90 }
         delivery_lng: { type: number, minimum: -180, maximum: 180 }
         promised_at: { type: string, format: date-time }
@@ -444,7 +469,7 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 200 }
         qty: { type: integer, minimum: 1, maximum: 100 }
-        price: { type: number, minimum: 0, description: Plain decimal with at most two fractional digits }
+        price: { type: number, minimum: 0, maximum: 9999999.99, description: Plain decimal with at most two fractional digits; per-item maximum 9,999,999.99 }
     CreateOrderRequest:
       type: object
       required: [restaurant_id, items]
@@ -457,7 +482,10 @@ components:
           items: { $ref: '#/components/schemas/OrderItem' }
         drop:
           type: object
-          description: Delivery location; defaults to the customer's stored location
+          description: Delivery location; when the drop object is present both
+            coordinates are required (a half-filled drop is a 400, never a
+            silent zero); an omitted drop uses the customer's stored location
+          required: [lat, lng]
           properties:
             lat: { type: number, minimum: -90, maximum: 90 }
             lng: { type: number, minimum: -180, maximum: 180 }
