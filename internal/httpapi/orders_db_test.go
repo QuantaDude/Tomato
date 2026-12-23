@@ -896,11 +896,9 @@ func TestUnassignedRiderCannotPickUp(t *testing.T) {
 	env.mustStatus(t, env.rider.Token, order.ID, "PICKED_UP", http.StatusForbidden)
 }
 
-// A failure after the status UPDATE inside the transition transaction must
-// roll the whole transaction back. order_events.actor_id has a foreign key
-// to users, so an admin token whose subject is not a user lets the update
-// succeed and the event insert fail: the order must stay PLACED with no
-// status_changed events.
+// A failure after the status UPDATE must roll the whole transition back.
+// order_events.actor_id has a foreign key to users, so an admin token whose
+// subject is not a user fails the event insert after the update succeeds.
 func TestTransitionFailureRollsBack(t *testing.T) {
 	t.Parallel()
 	env := newOrderTestEnv(t)

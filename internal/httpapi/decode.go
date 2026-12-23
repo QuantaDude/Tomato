@@ -13,10 +13,9 @@ const maxBodyBytes = 1 << 20
 
 var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
-// decodeJSON parses a request body of at most 1 MiB holding exactly one JSON
-// value and writes the standard 400 envelope when it does not. Trailing
-// values or junk after the first value are rejected too: a body like
-// `{"a":1} {"b":2}` is malformed as a single API request.
+// decodeJSON parses a request body of at most 1 MiB holding exactly one
+// JSON value and writes the standard 400 envelope when it does not:
+// trailing values or junk make the body malformed as a single request.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	decoder := json.NewDecoder(r.Body)

@@ -102,10 +102,9 @@ func formatCents(cents int64) string {
 	return string(buf[pos:])
 }
 
-// totalCents multiplies and sums without float64. The HTTP handler bounds
-// qty and the item count, but the service does not trust its callers: each
-// multiplication is checked against int64 and each sum against NUMERIC(12,2)
-// so a bad qty errors out instead of wrapping around.
+// totalCents multiplies and sums without float64, and does not trust its
+// callers to bound qty: every multiplication is checked against int64 and
+// every sum against NUMERIC(12,2), so misuse errors instead of wrapping.
 func totalCents(items []Item) (int64, error) {
 	total := int64(0)
 	for _, item := range items {
