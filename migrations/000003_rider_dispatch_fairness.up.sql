@@ -1,10 +1,8 @@
 BEGIN;
 
--- idle_since: when the rider last had no live work (no active order, no pending offer).
---   Set when delivery or cancellation frees their LAST slot. NOT reset by an expired offer,
---   so ignoring offers can never make a rider look freshly idle.
--- ignored_streak / cooldown_until: consecutive expired offers and the time until which the
---   rider is skipped by dispatch. Reset on accept.
+-- idle_since: last time the rider had no live work; NOT reset by an expired
+--   offer, so ignoring offers can never make a rider look freshly idle.
+-- ignored_streak / cooldown_until: expired-offer streak and skip window; reset on accept.
 ALTER TABLE riders
     ADD COLUMN idle_since TIMESTAMPTZ NOT NULL DEFAULT now(),
     ADD COLUMN ignored_streak INTEGER NOT NULL DEFAULT 0,

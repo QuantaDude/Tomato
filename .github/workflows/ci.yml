@@ -11,19 +11,47 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: tomato
+          POSTGRES_PASSWORD: tomato
+          POSTGRES_DB: tomato
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tomato -d tomato"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+
+    env:
+      TEST_DATABASE_URL: postgres://tomato:tomato@localhost:5432/tomato?sslmode=disable
+      REDIS_ADDR: localhost:6379
+      JWT_SECRET: ci-secret-that-is-long-enough-for-hmac-keys
+      WEBHOOK_SECRET: whsec_ci_test
+
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.5'
           cache: true
-      - name: Check formatting
-        run: test -z "$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))"
-      - name: Download dependencies
-        run: go mod download
-      - name: Test
-        run: go test ./...
-      - name: Race detector
-        run: go test -race ./...
-      - name: Vet
-        run: go vet ./...
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+      - name: Apply migrations
+        run: PSQL="psql -h localhost -U tomato -d tomato" sh scripts/migrate.sh up
+        env:
+          PGPASSWORD: tomato
+      - name: Verify
+        run: make verify

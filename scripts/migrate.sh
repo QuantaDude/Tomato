@@ -1,9 +1,7 @@
 #!/bin/sh
-# Usage: scripts/migrate.sh up|down
-#   up    applies every migrations/*.up.sql not yet recorded in schema_migrations
-#   down  reverts only the most recently applied migration
-# Each migration and its bookkeeping row run in ONE transaction.
-# Override PSQL / MIGRATIONS_DIR to target another database or folder.
+# Usage: scripts/migrate.sh up|down — up applies all pending migrations/*.up.sql,
+#   down reverts the latest one. Each migration and its bookkeeping row run in
+#   ONE transaction. Override PSQL / MIGRATIONS_DIR to target another database.
 set -eu
 
 PSQL=${PSQL:-docker compose exec -T postgres psql -U tomato -d tomato}

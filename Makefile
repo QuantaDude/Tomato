@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker test race vet fmt tidy migrate-up migrate-down
+.PHONY: up down logs api worker test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -26,6 +26,17 @@ vet:
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+
+# Everything a step must pass before it is handed over (MILESTONES Step 1).
+# Database-backed tests run when TEST_DATABASE_URL is set, otherwise they skip.
+verify:
+	@files=$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*')); \
+	if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi
+	go vet ./...
+	go build ./...
+	go test -race ./...
+	sh scripts/check-comments.sh
+	@echo "verify: all checks passed"
 
 tidy:
 	go mod tidy
