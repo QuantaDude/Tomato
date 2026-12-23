@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/config"
 	"github.com/quantadude/tomato/internal/httpapi"
 	"github.com/quantadude/tomato/internal/platform/postgres"
@@ -45,6 +46,14 @@ func main() {
 	}
 	defer db.Close()
 
+	if err := auth.EnsureAdmin(startupCtx, db, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+		logger.Error("seed admin account", "error", err)
+		os.Exit(1)
+	}
+	if cfg.AdminPassword == config.DefaultAdminPassword {
+		logger.Warn("ADMIN_PASSWORD is the default; change it before deploying")
+	}
+
 	redisClient, err := redisplatform.Open(startupCtx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
 	if err != nil {
 		logger.Error("connect Redis", "error", err)
@@ -53,10 +62,17 @@ func main() {
 	defer redisClient.Close()
 	cancelStartup()
 
-	api := httpapi.New_Server(httpapi.Dependencies{
+	api := httpapi.NewServer(httpapi.Dependencies{
 		DB:          db,
 		Redis:       redisClient,
 		EvalEnabled: cfg.EvalEnabled,
+		JWTSecret:   []byte(cfg.JWTSecret),
+		Defaults: auth.Defaults{
+			Lat:           cfg.DefaultLat,
+			Lng:           cfg.DefaultLng,
+			RiderCapacity: cfg.DefaultRiderCapacity,
+		},
+		Logger: logger,
 	})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

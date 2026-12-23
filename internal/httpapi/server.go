@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"embed"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/quantadude/tomato/internal/auth"
 )
 
 //go:embed openapi.yaml
@@ -17,15 +20,27 @@ type Dependencies struct {
 	DB          *pgxpool.Pool
 	Redis       *goredis.Client
 	EvalEnabled bool
+	JWTSecret   []byte
+	Defaults    auth.Defaults
+	Logger      *slog.Logger
 }
 
 type Server struct {
-	deps   Dependencies
-	router chi.Router
+	deps        Dependencies
+	authService *auth.Service
+	log         *slog.Logger
+	router      chi.Router
 }
 
-func New_Server(deps Dependencies) *Server {
-	server := &Server{deps: deps}
+func NewServer(deps Dependencies) *Server {
+	server := &Server{
+		deps:        deps,
+		authService: auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
+		log:         deps.Logger,
+	}
+	if server.log == nil {
+		server.log = slog.Default()
+	}
 
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
@@ -38,18 +53,30 @@ func New_Server(deps Dependencies) *Server {
 	router.Get("/openapi.yaml", server.openapi)
 
 	router.Route("/api", func(api chi.Router) {
-		api.Post("/orders", server.Not_Implemented("create order"))
-		api.Post("/orders/{id}/status", server.Not_Implemented("change order status"))
-		api.Get("/orders/{id}", server.Not_Implemented("get order"))
-		api.Get("/orders/{id}/track", server.Not_Implemented("get order tracking"))
-
-		api.Post("/riders/{id}/location", server.Not_Implemented("ingest rider location"))
-		api.Get("/riders/{id}/offers", server.Not_Implemented("list rider offers"))
-		api.Post("/riders/{id}/offers/{offerId}/accept", server.Not_Implemented("accept rider offer"))
-
-		api.Post("/payments/webhook", server.Not_Implemented("process payment webhook"))
-		api.Post("/support/ask", server.Not_Implemented("answer support question"))
+		// public: accounts, the HMAC-authenticated webhook and eval hooks
+		api.Post("/auth/register", server.register)
+		api.Post("/auth/login", server.login)
+		api.Post("/payments/webhook", server.notImplemented("process payment webhook"))
 		api.Post("/eval/actors", server.evalActors)
+
+		api.Group(func(g chi.Router) {
+			g.Use(auth.Authenticator(deps.JWTSecret))
+			g.Get("/me", server.me)
+
+			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/orders", server.notImplemented("create order"))
+			g.Get("/orders/{id}", server.notImplemented("get order"))
+			g.Post("/orders/{id}/status", server.notImplemented("change order status"))
+			g.With(auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).Get("/orders/{id}/track", server.notImplemented("get order tracking"))
+
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+				Post("/riders/{id}/location", server.notImplemented("ingest rider location"))
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+				Get("/riders/{id}/offers", server.notImplemented("list rider offers"))
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+				Post("/riders/{id}/offers/{offerId}/accept", server.notImplemented("accept rider offer"))
+
+			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.notImplemented("answer support question"))
+		})
 	})
 
 	server.router = router
@@ -57,51 +84,44 @@ func New_Server(deps Dependencies) *Server {
 }
 
 func (s *Server) Handler() http.Handler { return s.router }
+
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	Write_JSON_Header(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	if s.deps.DB == nil || s.deps.Redis == nil {
-		Write_Error(w, r, http.StatusServiceUnavailable, "not_ready", "Database or Redis dependency is unavailable")
+		writeError(w, r, http.StatusServiceUnavailable, "not_ready", "Database or Redis dependency is unavailable", nil)
 		return
 	}
-
 	if err := s.deps.DB.Ping(r.Context()); err != nil {
-		Write_Error(w, r, http.StatusServiceUnavailable, "not_ready", "database is unavailable")
+		writeError(w, r, http.StatusServiceUnavailable, "not_ready", "database is unavailable", nil)
 		return
 	}
-
 	if err := s.deps.Redis.Ping(r.Context()).Err(); err != nil {
-		Write_Error(w, r, http.StatusServiceUnavailable, "not_ready", "Redis is unavailable")
+		writeError(w, r, http.StatusServiceUnavailable, "not_ready", "Redis is unavailable", nil)
 		return
 	}
-	Write_JSON_Header(w, http.StatusOK, map[string]string{"status": "ready"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) Not_Implemented(operation string) http.HandlerFunc {
+// notImplemented marks a route that later steps will implement. It runs only
+// after the route's auth guards, so the guards are testable from day one.
+func (s *Server) notImplemented(operation string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		Write_Error(w, r, http.StatusNotImplemented, "not_implemented", operation+" is not implemented yet")
+		writeError(w, r, http.StatusNotImplemented, "not_implemented", operation+" is not implemented yet", nil)
 	}
 }
 
 func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 	body, err := openAPISpec.ReadFile("openapi.yaml")
 	if err != nil {
-		http.Error(w, "OpenAPI specification unvailable", http.StatusInternalServerError)
+		http.Error(w, "OpenAPI specification unavailable", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
-}
-
-func (s *Server) evalActors(w http.ResponseWriter, r *http.Request) {
-	if !s.deps.EvalEnabled {
-		Write_Error(w, r, http.StatusNotFound, "not_found", "evaluation endpoints are disabled")
-		return
-	}
-	s.Not_Implemented("provision evaluation actors")(w, r)
 }
 
 func (s *Server) docs(w http.ResponseWriter, _ *http.Request) {

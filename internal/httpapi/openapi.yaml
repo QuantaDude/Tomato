@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Tomato API
-  version: 0.1.0
-  description: Order dispatch and live rider tracking backend. implementation is in progress.
+  version: 0.2.0
+  description: Order dispatch and live rider tracking backend. Implementation is in progress.
 servers:
   - url: http://localhost:8080
 security:
@@ -34,6 +34,71 @@ paths:
       summary: OpenAPI document
       responses:
         '200': { description: OpenAPI YAML }
+  /api/auth/register:
+    post:
+      security: []
+      summary: Register a customer, restaurant or rider account (never admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Account created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, role]
+                properties:
+                  id: { type: string, format: uuid }
+                  role: { type: string, enum: [customer, restaurant, rider] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/EmailTaken' }
+  /api/auth/login:
+    post:
+      security: []
+      summary: Exchange email and password for a JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, id, role]
+                properties:
+                  token: { type: string }
+                  id: { type: string, format: uuid }
+                  role: { type: string, enum: [customer, restaurant, rider, admin] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /api/me:
+    get:
+      summary: Identity of the token's subject
+      responses:
+        '200':
+          description: Authenticated actor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, role]
+                properties:
+                  id: { type: string, format: uuid }
+                  role: { type: string, enum: [customer, restaurant, rider, admin] }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
   /api/orders:
     post:
       summary: Create an order (idempotent)
@@ -54,6 +119,9 @@ paths:
                 items: { type: array, items: { type: object } }
       responses:
         '201': { description: Order created }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { description: Idempotency conflict }
   /api/orders/{id}/status:
     post:
@@ -71,6 +139,8 @@ paths:
                 status: { type: string, enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
       responses:
         '200': { description: Status updated }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
         '409': { description: Illegal transition }
   /api/orders/{id}:
     get:
@@ -83,6 +153,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { description: Order not found }
   /api/orders/{id}/track:
     get:
       summary: Subscribe to live order updates using Server-Sent Events
@@ -94,6 +166,8 @@ paths:
           content:
             text/event-stream:
               schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
@@ -109,9 +183,11 @@ paths:
               properties:
                 lat: { type: number, minimum: -90, maximum: 90 }
                 lng: { type: number, minimum: -180, maximum: 180 }
-                recorded_at: { type: string, format: date-time }
       responses:
         '202': { description: Location accepted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
@@ -134,6 +210,9 @@ paths:
                       properties:
                         offer_id: { type: string, format: uuid }
                         order_id: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a dispatch offer
@@ -145,7 +224,11 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200': { description: Offer accepted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { description: Offer expired or capacity unavailable }
+        '410': { description: Offer already expired }
   /api/payments/webhook:
     post:
       security: []
@@ -183,34 +266,38 @@ paths:
           application/json:
             schema:
               type: object
-              required: [order_id, question]
+              required: [question]
               properties:
                 order_id: { type: string, format: uuid }
                 question: { type: string }
       responses:
         '200': { description: Grounded answer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/eval/actors:
     post:
       security: []
       summary: Evaluation-only actor provisioning, enabled by EVAL_ENABLED
+      description: |
+        Every field is optional. Omitted counts default to 0, an omitted
+        `near` falls back to DEFAULT_LAT/DEFAULT_LNG and an omitted
+        `rider_capacity` falls back to DEFAULT_RIDER_CAPACITY.
       requestBody:
-        required: true
         content:
           application/json:
             schema:
               type: object
-              required: [riders, restaurants, customers, near, rider_capacity]
               properties:
-                riders: { type: integer, minimum: 0 }
-                restaurants: { type: integer, minimum: 0 }
-                customers: { type: integer, minimum: 0 }
+                riders: { type: integer, minimum: 0, maximum: 5000, default: 0 }
+                restaurants: { type: integer, minimum: 0, maximum: 5000, default: 0 }
+                customers: { type: integer, minimum: 0, maximum: 5000, default: 0 }
                 near:
                   type: object
-                  required: [lat, lng]
                   properties:
-                    lat: { type: number }
-                    lng: { type: number }
-                rider_capacity: { type: integer, minimum: 1 }
+                    lat: { type: number, minimum: -90, maximum: 90 }
+                    lng: { type: number, minimum: -180, maximum: 180 }
+                rider_capacity: { type: integer, minimum: 1, maximum: 50 }
       responses:
         '200':
           description: Provisioned actors and JWTs
@@ -252,6 +339,27 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  responses:
+    BadRequest:
+      description: The request body failed validation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthenticated:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: The role or the id does not allow this request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    EmailTaken:
+      description: The email is already registered
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   parameters:
     OrderID:
       name: id
@@ -264,6 +372,28 @@ components:
       required: true
       schema: { type: string, format: uuid }
   schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details:
+              type: object
+              description: Always present; carries request_id and optional field lists
+              additionalProperties: true
+    RegisterRequest:
+      type: object
+      required: [email, password, role, name]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 8, maxLength: 72 }
+        role: { type: string, enum: [customer, restaurant, rider] }
+        name: { type: string, minLength: 1, maxLength: 200 }
     Order:
       type: object
       required: [id, status, total]
