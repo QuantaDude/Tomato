@@ -31,9 +31,7 @@ tidy:
 	go mod tidy
 
 migrate-up:
-	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U tomato -d tomato < migrations/000001_init.up.sql
+	sh scripts/migrate.sh up
 
-migrate-down:
-	docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U tomato -d tomato < migrations/000001_init.down.sql
-
-
+migrate-down:   # reverts the latest migration only
+	sh scripts/migrate.sh down

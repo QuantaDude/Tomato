@@ -1,0 +1,6 @@
+BEGIN;
+DROP TABLE IF EXISTS payment_events;
+DROP TABLE IF EXISTS order_events;
+DROP TABLE IF EXISTS offers;
+DROP TABLE IF EXISTS orders;
+COMMIT;
