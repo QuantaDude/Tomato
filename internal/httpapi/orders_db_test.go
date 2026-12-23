@@ -895,3 +895,43 @@ func TestUnassignedRiderCannotPickUp(t *testing.T) {
 	// rider is legal on this edge but not assigned to this order -> 403
 	env.mustStatus(t, env.rider.Token, order.ID, "PICKED_UP", http.StatusForbidden)
 }
+
+// A failure after the status UPDATE inside the transition transaction must
+// roll the whole transaction back. order_events.actor_id has a foreign key
+// to users, so an admin token whose subject is not a user lets the update
+// succeed and the event insert fail: the order must stay PLACED with no
+// status_changed events.
+func TestTransitionFailureRollsBack(t *testing.T) {
+	t.Parallel()
+	env := newOrderTestEnv(t)
+	order := paidPlacedOrder(t, env)
+
+	ghost := uuid.New()
+	token, err := auth.IssueToken([]byte(unitTestSecret), ghost.String(), auth.RoleAdmin, time.Minute)
+	if err != nil {
+		t.Fatalf("IssueToken() error = %v", err)
+	}
+	recorder := env.doOrder(t, http.MethodPost, "/api/orders/"+order.ID.String()+"/status",
+		token, "", `{"status":"ACCEPTED"}`)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (%s)", recorder.Code, recorder.Body.String())
+	}
+
+	var (
+		status string
+		events int
+	)
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status FROM orders WHERE id = $1`, order.ID).Scan(&status); err != nil {
+		t.Fatalf("load status: %v", err)
+	}
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM order_events WHERE order_id = $1 AND event_type = 'status_changed'`,
+		order.ID).Scan(&events); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	if status != "PLACED" || events != 0 {
+		t.Fatalf("after the failed transition: status = %q, events = %d; want PLACED and 0",
+			status, events)
+	}
+}
