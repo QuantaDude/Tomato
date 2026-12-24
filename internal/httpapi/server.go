@@ -93,7 +93,6 @@ func (s *Server) Handler() http.Handler { return s.router }
 // failure the API produces uses the single M1 error format.
 func (s *Server) installMiddleware(router chi.Router) {
 	router.Use(middleware.RequestID)
-	router.Use(middleware.RealIP)
 	router.Use(s.recoverer)
 	router.NotFound(s.notFound)
 	router.MethodNotAllowed(s.methodNotAllowed)
