@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -15,6 +16,7 @@ import (
 	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/tracking"
 )
 
 //go:embed openapi.yaml swagger-ui
@@ -29,6 +31,9 @@ type Dependencies struct {
 	// Dispatch offers, expires and lists offers; nil builds a default
 	// service over DB and Redis (enqueuer-less, the reconciler's shape).
 	Dispatch *dispatch.Service
+	// Tracking serves the SSE order stream; nil builds a default service
+	// over DB and Redis when both are present.
+	Tracking *tracking.Service
 	// Enqueue sends the dispatch task after a READY commit; nil skips
 	// the fast path, which tests without a worker use.
 	Enqueue dispatch.Enqueuer
@@ -36,13 +41,15 @@ type Dependencies struct {
 }
 
 type Server struct {
-	deps         Dependencies
-	authService  *auth.Service
-	orderService *orders.Service
-	dispatch     *dispatch.Service
-	enqueue      dispatch.Enqueuer
-	log          *slog.Logger
-	router       chi.Router
+	deps              Dependencies
+	authService       *auth.Service
+	orderService      *orders.Service
+	dispatch          *dispatch.Service
+	tracking          *tracking.Service
+	enqueue           dispatch.Enqueuer
+	log               *slog.Logger
+	router            chi.Router
+	heartbeatInterval time.Duration
 }
 
 func NewServer(deps Dependencies) *Server {
@@ -51,11 +58,16 @@ func NewServer(deps Dependencies) *Server {
 		dispatchService = dispatch.NewService(deps.DB, deps.Redis,
 			dispatch.DefaultSettings(), nil, nil)
 	}
+	trackingService := deps.Tracking
+	if trackingService == nil && deps.DB != nil && deps.Redis != nil {
+		trackingService = tracking.NewService(deps.DB, deps.Redis, nil)
+	}
 	server := &Server{
 		deps:         deps,
 		authService:  auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
 		orderService: orders.NewService(deps.DB),
 		dispatch:     dispatchService,
+		tracking:     trackingService,
 		enqueue:      deps.Enqueue,
 		log:          deps.Logger,
 	}
@@ -86,7 +98,6 @@ func NewServer(deps Dependencies) *Server {
 			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/orders", server.createOrder)
 			g.Get("/orders/{id}", server.getOrder)
 			g.Post("/orders/{id}/status", server.changeOrderStatus)
-			g.With(auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).Get("/orders/{id}/track", server.notImplemented("get order tracking"))
 
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
 				Post("/riders/{id}/location", server.riderLocation)
@@ -97,6 +108,13 @@ func NewServer(deps Dependencies) *Server {
 
 			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.notImplemented("answer support question"))
 		})
+
+		// The SSE stream sits outside the shared group with its own chain:
+		// ?access_token= is lifted into the header first (decision 37), and
+		// no timeout or compression middleware may ever wrap the route.
+		api.With(accessTokenFromQuery, auth.Authenticator(deps.JWTSecret),
+			auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).
+			Get("/orders/{id}/track", server.trackOrder)
 	})
 
 	server.router = router

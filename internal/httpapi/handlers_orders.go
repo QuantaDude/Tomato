@@ -267,6 +267,9 @@ func (s *Server) changeOrderStatus(w http.ResponseWriter, r *http.Request) {
 		if order.Status == orders.StatusDelivered {
 			s.dispatchAfterDelivery(r.Context())
 		}
+		// the stream side learns the new status through pub/sub; a lost
+		// publish is covered by each stream's periodic re-read
+		s.publishOrderStatus(r.Context(), order)
 		writeJSON(w, http.StatusOK, order)
 	}
 }

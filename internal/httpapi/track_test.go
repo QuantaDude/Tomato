@@ -1,0 +1,789 @@
+package httpapi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/platform/postgres"
+	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
+)
+
+// The Step 5 "done when" against real Postgres and Redis: a client sees
+// snapshot, assignment, location and delivered events in order, the
+// stream closes at the end, and the ETA moves as the rider moves.
+
+// streamBudget covers hub fan-out, one redis round trip and the test
+// machine's scheduling, the way the worker tests' budgets do.
+const streamBudget = 4 * time.Second
+
+// streamEnv wires one server to the real database and a Redis logical
+// database of its own (default 10), with a fast heartbeat so the
+// periodic re-read and the heartbeat are observable in tests.
+type streamEnv struct {
+	server     *Server
+	ts         *httptest.Server
+	pool       *pgxpool.Pool
+	redis      *goredis.Client
+	logs       *bytes.Buffer
+	rider      auth.Actor
+	restaurant auth.Actor
+	customer   auth.Actor
+	stranger   auth.Actor
+}
+
+func newStreamEnv(t *testing.T) *streamEnv {
+	t.Helper()
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping database test")
+	}
+	addr := firstSetEnv("TEST_HTTPAPI_TRACKING_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_ADDR not set; skipping Redis test")
+	}
+	db := 10
+	if raw := os.Getenv("TEST_HTTPAPI_TRACKING_REDIS_DB"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			t.Fatalf("TEST_HTTPAPI_TRACKING_REDIS_DB = %q: must be a non-negative integer", raw)
+		}
+		db = parsed
+	}
+	ctx := context.Background()
+	client, err := redisplatform.Open(ctx, addr, "", db)
+	if err != nil {
+		t.Fatalf("open tracking-test Redis db %d: %v", db, err)
+	}
+	if err := client.FlushDB(ctx).Err(); err != nil {
+		t.Fatalf("flush tracking-test Redis db %d: %v", db, err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	pool, err := postgres.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	// the server log is captured, so the token-never-logged test can
+	// assert against everything the process printed
+	logs := &bytes.Buffer{}
+	server := NewServer(Dependencies{
+		DB:        pool,
+		Redis:     client,
+		JWTSecret: []byte(unitTestSecret),
+		Defaults:  auth.Defaults{Lat: 28.61, Lng: 77.20, RiderCapacity: 2},
+		Logger:    slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	server.heartbeatInterval = 25 * time.Millisecond
+	ts := httptest.NewServer(server.Handler())
+	t.Cleanup(ts.Close)
+
+	provisioner := auth.NewService(pool, []byte(unitTestSecret), auth.Defaults{
+		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	actors, err := provisioner.CreateActors(ctx, auth.ActorsInput{
+		Riders: 1, Restaurants: 1, Customers: 2,
+		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	if err != nil {
+		t.Fatalf("provision actors: %v", err)
+	}
+	return &streamEnv{
+		server:     server,
+		ts:         ts,
+		pool:       pool,
+		redis:      client,
+		logs:       logs,
+		rider:      actors.Riders[0],
+		restaurant: actors.Restaurants[0],
+		customer:   actors.Customers[0],
+		stranger:   actors.Customers[1],
+	}
+}
+
+// readyOrder creates one paid order and walks it to READY through the
+// service; paid in SQL because the payment webhook is Step 6.
+func (e *streamEnv) readyOrder(t *testing.T) orders.Order {
+	t.Helper()
+	ctx := context.Background()
+	service := orders.NewService(e.pool)
+	order, created, err := service.Create(ctx, "track-"+uuid.NewString(), orders.CreateInput{
+		CustomerID:   e.customer.ID,
+		RestaurantID: e.restaurant.ID,
+		Items:        []orders.Item{{Name: "Biryani", Qty: 1, Price: json.Number("250.00")}},
+		Drop:         &orders.Drop{Lat: 28.615, Lng: 77.205},
+	})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID); err != nil {
+		t.Fatalf("pay order: %v", err)
+	}
+	for _, to := range []orders.Status{orders.StatusAccepted, orders.StatusReady} {
+		order, err = service.Transition(ctx, orders.TransitionInput{
+			OrderID: order.ID, ActorID: e.restaurant.ID,
+			Role: auth.RoleRestaurant, To: to,
+		})
+		if err != nil {
+			t.Fatalf("move order to %s: %v", to, err)
+		}
+	}
+	return order
+}
+
+// offerRider reserves the rider's slot and inserts a pending offer the
+// way dispatch does, so the accept route assigns through the real path.
+func (e *streamEnv) offerRider(t *testing.T, orderID uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	tag, err := e.pool.Exec(ctx,
+		`UPDATE riders SET reserved_orders = reserved_orders + 1
+                  WHERE id = $1 AND active_orders + reserved_orders < capacity`,
+		e.rider.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reserve the rider slot: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	var offerID uuid.UUID
+	if err := e.pool.QueryRow(ctx, `
+                INSERT INTO offers (order_id, rider_id, status, expires_at)
+                VALUES ($1, $2, 'PENDING', now() + interval '30 seconds')
+                RETURNING id`, orderID, e.rider.ID).Scan(&offerID); err != nil {
+		t.Fatalf("insert offer: %v", err)
+	}
+	return offerID
+}
+
+// acceptOffer posts the real accept route and asserts it assigned.
+func (e *streamEnv) acceptOffer(t *testing.T, orderID, offerID uuid.UUID) {
+	t.Helper()
+	response := e.call(t, http.MethodPost,
+		"/api/riders/"+e.rider.ID.String()+"/offers/"+offerID.String()+"/accept",
+		e.rider.Token, "")
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("accept offer: status %d (%s)", response.StatusCode, string(body))
+	}
+}
+
+// call drives one plain request through the real HTTP server.
+func (e *streamEnv) call(t *testing.T, method, path, token, body string) *http.Response {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(context.Background(), method,
+		e.ts.URL+path, reader)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return response
+}
+
+// openStream connects to the SSE route with the header token and parses
+// events and heartbeats; the cleanup cancels the connection.
+func (e *streamEnv) openStream(t *testing.T, path, token string) *sseReader {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(),
+		http.MethodGet, e.ts.URL+path, nil)
+	if err != nil {
+		t.Fatalf("build stream request: %v", err)
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	ctx, cancel := context.WithCancel(request.Context())
+	request = request.WithContext(ctx)
+	// no client timeout: the body is read live until the stream ends
+	client := &http.Client{}
+	response, err := client.Do(request)
+	if err != nil {
+		cancel()
+		t.Fatalf("open stream %s: %v", path, err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = response.Body.Close()
+	})
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		cancel()
+		t.Fatalf("open stream %s: status %d (%s)",
+			path, response.StatusCode, string(body))
+	}
+	if got := response.Header.Get("Content-Type"); got != "text/event-stream; charset=utf-8" {
+		t.Fatalf("stream content type = %q, want text/event-stream", got)
+	}
+	return newSSEReader(t, response.Body)
+}
+
+// sseItem is one parsed piece of the stream: an event or a heartbeat.
+type sseItem struct {
+	event     bool
+	name      string
+	data      json.RawMessage
+	heartbeat bool
+}
+
+// sseReader parses an SSE body on one goroutine and hands items to the
+// test with a deadline instead of a sleep.
+type sseReader struct {
+	items  chan sseItem
+	closed chan struct{}
+}
+
+func newSSEReader(t *testing.T, body io.Reader) *sseReader {
+	t.Helper()
+	reader := &sseReader{
+		items:  make(chan sseItem, 1024),
+		closed: make(chan struct{}),
+	}
+	go func() {
+		defer close(reader.closed)
+		defer close(reader.items)
+		scanner := bufio.NewScanner(body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		var name string
+		var data []byte
+		flush := func() {
+			if name == "" && data == nil {
+				return
+			}
+			reader.items <- sseItem{event: true, name: name,
+				data: json.RawMessage(bytes.TrimSpace(data))}
+			name, data = "", nil
+		}
+		for scanner.Scan() {
+			line := scanner.Text()
+			switch {
+			case strings.HasPrefix(line, "event:"):
+				name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				data = append(data, strings.TrimPrefix(line, "data:")...)
+			case strings.HasPrefix(line, ":"):
+				reader.items <- sseItem{heartbeat: true}
+			case line == "":
+				flush()
+			}
+		}
+	}()
+	return reader
+}
+
+// next waits for the next item until the deadline.
+func (r *sseReader) next(t *testing.T, what string, deadline time.Duration) sseItem {
+	t.Helper()
+	select {
+	case item, ok := <-r.items:
+		if !ok {
+			t.Fatalf("the stream closed while waiting for %s", what)
+		}
+		return item
+	case <-time.After(deadline):
+		t.Fatalf("no %s arrived within %s", what, deadline)
+		return sseItem{}
+	}
+}
+
+// nextEvent skips heartbeats until a named event arrives.
+func (r *sseReader) nextEvent(t *testing.T, name, what string) json.RawMessage {
+	t.Helper()
+	for {
+		item := r.next(t, what, streamBudget)
+		if item.heartbeat {
+			continue
+		}
+		if item.name != name {
+			t.Fatalf("expected %s (%s), got event %s: %s",
+				name, what, item.name, string(item.data))
+		}
+		return item.data
+	}
+}
+
+// waitClosed asserts the stream ends within the deadline.
+func (r *sseReader) waitClosed(t *testing.T, deadline time.Duration) {
+	t.Helper()
+	select {
+	case <-r.closed:
+		return
+	case <-time.After(deadline):
+		t.Fatalf("the stream did not close within %s", deadline)
+	}
+}
+
+// pingRiderAt posts one ping through the real location route, offset
+// metres east of the restaurant.
+func (e *streamEnv) pingRiderAt(t *testing.T, offsetM float64) {
+	t.Helper()
+	response := e.call(t, http.MethodPost,
+		"/api/riders/"+e.rider.ID.String()+"/location", e.rider.Token,
+		fmt.Sprintf(`{"lat":%v,"lng":%v}`, 28.61, 77.20+offsetM/100000))
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("ping rider: status %d (%s)", response.StatusCode, string(body))
+	}
+}
+
+// moveOrderTo posts a transition through the real status route.
+func (e *streamEnv) moveOrderTo(t *testing.T, orderID uuid.UUID, to string) {
+	t.Helper()
+	response := e.call(t, http.MethodPost,
+		"/api/orders/"+orderID.String()+"/status", e.rider.Token,
+		`{"status":"`+to+`"}`)
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("move order to %s: status %d (%s)", to, response.StatusCode, string(body))
+	}
+}
+
+// TestTrackStreamShowsTheWholeDelivery is the Step 5 done-when: the
+// client sees snapshot, assignment, location and delivered events in
+// order, the ETA shrinks as the rider approaches, and the stream closes.
+func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
+	env := newStreamEnv(t)
+	order := env.readyOrder(t)
+
+	// the stream opens before anything happens, exactly like a customer
+	// waiting on the order page
+	stream := env.openStream(t,
+		"/api/orders/"+order.ID.String()+"/track", env.customer.Token)
+
+	snapshotRaw := stream.nextEvent(t, "snapshot", "the snapshot")
+	var snapshot struct {
+		Order struct {
+			ID     string      `json:"id"`
+			Status string      `json:"status"`
+			Total  json.Number `json:"total"`
+		} `json:"order"`
+		Rider *struct {
+			RiderID string `json:"rider_id"`
+		} `json:"rider"`
+		ETA *time.Time `json:"eta"`
+	}
+	if err := json.Unmarshal(snapshotRaw, &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v (%s)", err, string(snapshotRaw))
+	}
+	if snapshot.Order.ID != order.ID.String() || snapshot.Order.Status != "READY" {
+		t.Fatalf("snapshot order = %+v, want the READY order", snapshot.Order)
+	}
+	if snapshot.Order.Total.String() != "250.00" {
+		t.Fatalf("snapshot total = %s, want 250.00", snapshot.Order.Total.String())
+	}
+	if snapshot.Rider != nil {
+		t.Fatalf("snapshot rider = %+v, want none before assignment", snapshot.Rider)
+	}
+	if snapshot.ETA == nil {
+		t.Fatal("the snapshot carries no ETA for a riderless READY order")
+	}
+
+	// the offer and its acceptance go through the real routes, so the
+	// assigned event is the handler's own publish
+	offerID := env.offerRider(t, order.ID)
+	env.acceptOffer(t, order.ID, offerID)
+
+	assignedRaw := stream.nextEvent(t, "assigned", "the assignment")
+	var assigned struct {
+		RiderID string     `json:"rider_id"`
+		ETA     *time.Time `json:"eta"`
+	}
+	if err := json.Unmarshal(assignedRaw, &assigned); err != nil {
+		t.Fatalf("decode assigned event: %v", err)
+	}
+	if assigned.RiderID != env.rider.ID.String() {
+		t.Fatalf("assigned rider = %s, want %s", assigned.RiderID, env.rider.ID)
+	}
+	if assigned.ETA == nil {
+		t.Fatal("the assigned event carries no ETA")
+	}
+
+	// two pings through the real location route: the location events
+	// arrive in order and the ETA shrinks as the rider closes in
+	env.pingRiderAt(t, 1000)
+	farRaw := stream.nextEvent(t, "location", "the first ping")
+	var farLocation struct {
+		RiderID string     `json:"rider_id"`
+		Lat     float64    `json:"lat"`
+		Lng     float64    `json:"lng"`
+		ETA     *time.Time `json:"eta"`
+	}
+	if err := json.Unmarshal(farRaw, &farLocation); err != nil {
+		t.Fatalf("decode location event: %v", err)
+	}
+	if farLocation.RiderID != env.rider.ID.String() {
+		t.Fatalf("location rider = %s, want %s", farLocation.RiderID, env.rider.ID)
+	}
+	if farLocation.ETA == nil {
+		t.Fatal("the location event carries no ETA")
+	}
+
+	// a heartbeat must arrive while the connection sits idle
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		item := stream.next(t, "a heartbeat", time.Until(deadline))
+		if item.heartbeat {
+			break
+		}
+	}
+
+	env.pingRiderAt(t, 200)
+	nearRaw := stream.nextEvent(t, "location", "the second ping")
+	var nearLocation struct {
+		ETA *time.Time `json:"eta"`
+	}
+	if err := json.Unmarshal(nearRaw, &nearLocation); err != nil {
+		t.Fatalf("decode the near location event: %v", err)
+	}
+	if nearLocation.ETA == nil {
+		t.Fatal("the near location event carries no ETA")
+	}
+	if !nearLocation.ETA.Before(*farLocation.ETA) {
+		t.Fatalf("the ETA did not shrink as the rider approached: %s then %s",
+			farLocation.ETA.Format(time.RFC3339), nearLocation.ETA.Format(time.RFC3339))
+	}
+
+	// the delivery: PICKED_UP then DELIVERED, then the stream closes
+	env.moveOrderTo(t, order.ID, "PICKED_UP")
+	pickedRaw := stream.nextEvent(t, "status", "the PICKED_UP status")
+	var picked struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(pickedRaw, &picked); err != nil {
+		t.Fatalf("decode PICKED_UP: %v", err)
+	}
+	if picked.Status != "PICKED_UP" {
+		t.Fatalf("status event = %s, want PICKED_UP", picked.Status)
+	}
+
+	env.moveOrderTo(t, order.ID, "DELIVERED")
+	deliveredRaw := stream.nextEvent(t, "status", "the DELIVERED status")
+	var delivered struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(deliveredRaw, &delivered); err != nil {
+		t.Fatalf("decode DELIVERED: %v", err)
+	}
+	if delivered.Status != "DELIVERED" {
+		t.Fatalf("status event = %s, want DELIVERED", delivered.Status)
+	}
+	stream.waitClosed(t, streamBudget)
+}
+
+// TestTrackStreamOnATerminalOrderIsSnapshotThenClose pins the reconnect
+// case: an order that is already over answers one snapshot and closes.
+func TestTrackStreamOnATerminalOrderIsSnapshotThenClose(t *testing.T) {
+	env := newStreamEnv(t)
+	ctx := context.Background()
+	order, created, err := orders.NewService(env.pool).Create(ctx,
+		"track-terminal-"+uuid.NewString(), orders.CreateInput{
+			CustomerID:   env.customer.ID,
+			RestaurantID: env.restaurant.ID,
+			Items:        []orders.Item{{Name: "Biryani", Qty: 1, Price: json.Number("250.00")}},
+			Drop:         &orders.Drop{Lat: 28.615, Lng: 77.205},
+		})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if _, err := orders.NewService(env.pool).Transition(ctx, orders.TransitionInput{
+		OrderID: order.ID, ActorID: env.customer.ID,
+		Role: auth.RoleCustomer, To: orders.StatusCancelled,
+	}); err != nil {
+		t.Fatalf("cancel order: %v", err)
+	}
+
+	stream := env.openStream(t, "/api/orders/"+order.ID.String()+"/track",
+		env.customer.Token)
+	raw := stream.nextEvent(t, "snapshot", "the snapshot")
+	var snapshot struct {
+		Order struct {
+			Status string `json:"status"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if snapshot.Order.Status != "CANCELLED" {
+		t.Fatalf("snapshot status = %s, want CANCELLED", snapshot.Order.Status)
+	}
+	// nothing follows: the stream is over
+	stream.waitClosed(t, streamBudget)
+}
+
+// TestTrackGuards pins the stream's auth: the role guard, the ownership
+// check and the malformed-id 400, all before any streaming starts.
+func TestTrackGuards(t *testing.T) {
+	env := newStreamEnv(t)
+	order := env.readyOrder(t)
+	trackPath := "/api/orders/" + order.ID.String() + "/track"
+
+	for _, tc := range []struct {
+		name  string
+		token string
+		path  string
+		want  int
+	}{
+		{"no token", "", trackPath, http.StatusUnauthorized},
+		{"restaurant role", env.restaurant.Token, trackPath, http.StatusForbidden},
+		{"rider role", env.rider.Token, trackPath, http.StatusForbidden},
+		{"foreign customer", env.stranger.Token, trackPath, http.StatusForbidden},
+		{"malformed id", env.customer.Token,
+			"/api/orders/not-a-uuid/track", http.StatusBadRequest},
+		{"unknown order", env.customer.Token,
+			"/api/orders/" + uuid.NewString() + "/track", http.StatusNotFound},
+	} {
+		recorder := doJSON(t, env.server, http.MethodGet, tc.path, tc.token, "")
+		if recorder.Code != tc.want {
+			t.Fatalf("%s: status = %d, want %d (%s)",
+				tc.name, recorder.Code, tc.want, recorder.Body.String())
+		}
+	}
+}
+
+// TestTrackAdminMayFollowAnyOrder: section 4 lets the admin stream any
+// order, and the snapshot arrives like the owner's.
+func TestTrackAdminMayFollowAnyOrder(t *testing.T) {
+	env := newStreamEnv(t)
+	ctx := context.Background()
+
+	adminID := uuid.New()
+	if _, err := env.pool.Exec(ctx,
+		`INSERT INTO users (id, email, password_hash, role)
+                 VALUES ($1, $2, 'not-a-real-hash', 'admin')`,
+		adminID, "track-admin-"+uuid.NewString()+"@tomato.test"); err != nil {
+		t.Fatalf("insert admin: %v", err)
+	}
+	token, err := auth.IssueToken([]byte(unitTestSecret),
+		adminID.String(), auth.RoleAdmin, time.Minute)
+	if err != nil {
+		t.Fatalf("issue admin token: %v", err)
+	}
+
+	order := env.readyOrder(t)
+	stream := env.openStream(t, "/api/orders/"+order.ID.String()+"/track", token)
+	raw := stream.nextEvent(t, "snapshot", "the admin's snapshot")
+	var snapshot struct {
+		Order struct {
+			ID string `json:"id"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if snapshot.Order.ID != order.ID.String() {
+		t.Fatalf("admin snapshot order = %s, want %s", snapshot.Order.ID, order.ID)
+	}
+}
+
+// TestTrackQueryTokenAuthenticatesAndStaysOutOfLogs pins decision 37:
+// EventSource clients authenticate with ?access_token=, and the token
+// never appears in the server's captured log.
+func TestTrackQueryTokenAuthenticatesAndStaysOutOfLogs(t *testing.T) {
+	env := newStreamEnv(t)
+	ctx := context.Background()
+	order, created, err := orders.NewService(env.pool).Create(ctx,
+		"track-query-"+uuid.NewString(), orders.CreateInput{
+			CustomerID:   env.customer.ID,
+			RestaurantID: env.restaurant.ID,
+			Items:        []orders.Item{{Name: "Biryani", Qty: 1, Price: json.Number("250.00")}},
+			Drop:         &orders.Drop{Lat: 28.615, Lng: 77.205},
+		})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if _, err := orders.NewService(env.pool).Transition(ctx, orders.TransitionInput{
+		OrderID: order.ID, ActorID: env.customer.ID,
+		Role: auth.RoleCustomer, To: orders.StatusCancelled,
+	}); err != nil {
+		t.Fatalf("cancel order: %v", err)
+	}
+
+	// no Authorization header at all: the query parameter is the only
+	// credential, the EventSource situation
+	stream := env.openStream(t,
+		"/api/orders/"+order.ID.String()+"/track?access_token="+env.customer.Token, "")
+	raw := stream.nextEvent(t, "snapshot", "the snapshot over the query token")
+	var snapshot struct {
+		Order struct {
+			Status string `json:"status"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if snapshot.Order.Status != "CANCELLED" {
+		t.Fatalf("snapshot status = %s, want CANCELLED", snapshot.Order.Status)
+	}
+	stream.waitClosed(t, streamBudget)
+
+	// whatever the server printed while serving the request, the token
+	// must not be in it (the capturing handler sees everything)
+	if strings.Contains(env.logs.String(), env.customer.Token) {
+		t.Fatalf("the access token leaked into the server log:\n%s", env.logs.String())
+	}
+}
+
+// TestAccessTokenFromQueryIsLiftedAndStripped pins the anti-leak half of
+// decision 37: the parameter becomes the Authorization header and
+// disappears from the URL the handlers see; the header wins if both.
+func TestAccessTokenFromQueryIsLiftedAndStripped(t *testing.T) {
+	t.Parallel()
+	var seenURL, seenHeader string
+	probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenURL = r.URL.String()
+		seenHeader = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	})
+	router := chi.NewRouter()
+	router.With(accessTokenFromQuery).Get("/stream", probe)
+
+	request := httptest.NewRequest(http.MethodGet,
+		"/stream?access_token=the-secret-token&x=1", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("probe status = %d, want 200", recorder.Code)
+	}
+	if seenHeader != "Bearer the-secret-token" {
+		t.Fatalf("Authorization = %q, want the lifted token", seenHeader)
+	}
+	if seenURL != "/stream?x=1" {
+		t.Fatalf("the handler saw %q, want the token stripped", seenURL)
+	}
+
+	// the header wins when both are present
+	request = httptest.NewRequest(http.MethodGet,
+		"/stream?access_token=query-token", nil)
+	request.Header.Set("Authorization", "Bearer header-token")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if seenHeader != "Bearer header-token" {
+		t.Fatalf("Authorization = %q, want the explicit header to win", seenHeader)
+	}
+	if strings.Contains(seenURL, "access_token") {
+		t.Fatalf("the token stayed in the URL: %q", seenURL)
+	}
+}
+
+// TestTrackConcurrentStreams pins the hub's fan-out under the race
+// detector: several customers and the admin watch one order, and every
+// stream sees the same ordered milestones and closes at the end.
+func TestTrackConcurrentStreams(t *testing.T) {
+	env := newStreamEnv(t)
+	order := env.readyOrder(t)
+
+	const watchers = 5
+	readers := make([]*sseReader, watchers)
+	for i := range watchers {
+		readers[i] = env.openStream(t,
+			"/api/orders/"+order.ID.String()+"/track", env.customer.Token)
+	}
+
+	// every reader collects its events on its own goroutine
+	type outcome struct {
+		names    []string
+		etas     int
+		lastData []byte
+		closed   bool
+	}
+	outcomes := make(chan outcome, watchers)
+	var wg sync.WaitGroup
+	for _, reader := range readers {
+		wg.Add(1)
+		go func(reader *sseReader) {
+			defer wg.Done()
+			out := outcome{}
+			deadline := time.After(2 * streamBudget)
+		collect:
+			for {
+				select {
+				case item, ok := <-reader.items:
+					if !ok {
+						out.closed = true
+						break collect
+					}
+					if item.event {
+						out.names = append(out.names, item.name)
+						out.lastData = item.data
+						if bytes.Contains(item.data, []byte(`"eta"`)) {
+							out.etas++
+						}
+					}
+				case <-deadline:
+					break collect
+				}
+			}
+			outcomes <- out
+		}(reader)
+	}
+
+	// drive the order through assignment, movement and delivery
+	offerID := env.offerRider(t, order.ID)
+	env.acceptOffer(t, order.ID, offerID)
+	env.pingRiderAt(t, 800)
+	env.pingRiderAt(t, 300)
+	env.moveOrderTo(t, order.ID, "PICKED_UP")
+	env.moveOrderTo(t, order.ID, "DELIVERED")
+
+	wg.Wait()
+	close(outcomes)
+	for out := range outcomes {
+		if !out.closed {
+			t.Fatalf("a stream never closed; events seen: %v (last data: %s)",
+				out.names, string(out.lastData))
+		}
+		// the coalescing queue may fold the two pings into one location
+		// for a stream that drained late, so the count is a floor
+		if len(out.names) < 5 {
+			t.Fatalf("a stream saw only %v, want snapshot, assigned, a location and two statuses",
+				out.names)
+		}
+		if out.names[0] != "snapshot" {
+			t.Fatalf("a stream's first event was %s, want snapshot", out.names[0])
+		}
+		if out.names[1] != "assigned" {
+			t.Fatalf("a stream's second event was %s, want assigned", out.names[1])
+		}
+		if last := out.names[len(out.names)-1]; last != "status" {
+			t.Fatalf("a stream's last event was %s, want the DELIVERED status", last)
+		}
+		if !bytes.Contains(out.lastData, []byte(`"status":"DELIVERED"`)) {
+			t.Fatalf("a stream's last event was not DELIVERED: %s", string(out.lastData))
+		}
+		if out.etas == 0 {
+			t.Fatal("a stream saw no ETA at all")
+		}
+	}
+}

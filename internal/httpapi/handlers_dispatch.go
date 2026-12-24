@@ -72,6 +72,10 @@ func (s *Server) acceptRiderOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error",
 			"accepting the offer failed", nil)
 	default:
+		// the stream side learns the assignment through pub/sub; the
+		// publish goes out before the response, so a client that sees
+		// the accept also sees the assigned event
+		s.publishOrderAssigned(r.Context(), orderID, riderID)
 		order, err := s.orderService.Get(r.Context(), orderID)
 		if err != nil {
 			// the assignment itself succeeded; only the echo failed

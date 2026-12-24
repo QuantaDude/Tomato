@@ -17,6 +17,7 @@ import (
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 	"github.com/quantadude/tomato/internal/queue"
+	"github.com/quantadude/tomato/internal/tracking"
 	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
 )
@@ -98,6 +99,7 @@ func main() {
 		CooldownMax:  cfg.IgnoreCooldownMax,
 		MaxWait:      cfg.DispatchMaxWait,
 	}, enqueuer, logger)
+	trackingService := tracking.NewService(db, redisClient, logger)
 
 	api := httpapi.NewServer(httpapi.Dependencies{
 		DB:          db,
@@ -110,6 +112,7 @@ func main() {
 			RiderCapacity: cfg.DefaultRiderCapacity,
 		},
 		Dispatch: dispatchService,
+		Tracking: trackingService,
 		Enqueue:  enqueuer,
 		Logger:   logger,
 	})

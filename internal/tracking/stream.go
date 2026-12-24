@@ -34,11 +34,13 @@ type Event struct {
 	Status orders.Status
 }
 
-// Terminal reports whether the event ends the stream: the DELIVERED or
-// CANCELLED status (section 8's "status, then close").
+// Terminal reports whether the event ends the stream: a DELIVERED or
+// CANCELLED status, or the snapshot of an order that is already over.
 func (e Event) Terminal() bool {
-	return e.Name == eventNameStatus &&
-		(e.Status == orders.StatusDelivered || e.Status == orders.StatusCancelled)
+	if e.Status != orders.StatusDelivered && e.Status != orders.StatusCancelled {
+		return false
+	}
+	return e.Name == eventNameStatus || e.Name == eventNameSnapshot
 }
 
 // SnapshotEvent is the first event: the full order JSON, the assigned
@@ -107,7 +109,8 @@ func (st *Stream) Close() { st.sub.Close() }
 // Ready fires when the hub queued messages; Drain then converts them.
 func (st *Stream) Ready() <-chan struct{} { return st.sub.Ready() }
 
-// snapshotEvent renders the first event from the current view.
+// snapshotEvent renders the first event from the current view; it
+// carries the status, so a terminal order's snapshot ends the stream.
 func (st *Stream) snapshotEvent() (Event, error) {
 	payload := SnapshotEvent{Type: eventNameSnapshot, Order: st.order, ETA: st.etaNow()}
 	if st.pos != nil && st.order.AssignedRiderID != nil {
@@ -118,7 +121,7 @@ func (st *Stream) snapshotEvent() (Event, error) {
 			Ts:      st.pos.Ts,
 		}
 	}
-	return render(eventNameSnapshot, "", payload)
+	return render(eventNameSnapshot, st.order.Status, payload)
 }
 
 // Drain converts everything the hub queued into client events, folding
