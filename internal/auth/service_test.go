@@ -213,7 +213,7 @@ func TestCreateActors(t *testing.T) {
 		}
 	}
 
-	// restaurants sit exactly at near; customers stay within a small band
+	// restaurants sit exactly at near; customers sit on the ~1 km grid
 	var lat, lng float64
 	for _, actor := range result.Restaurants {
 		if err := service.db.QueryRow(ctx,
@@ -229,8 +229,8 @@ func TestCreateActors(t *testing.T) {
 			`SELECT lat, lng FROM customers WHERE id = $1`, actor.ID).Scan(&lat, &lng); err != nil {
 			t.Fatalf("load customer row: %v", err)
 		}
-		wantLat := 28.6 + 0.001*float64(i%100)
-		wantLng := 77.2 + 0.001*float64(i/100)
+		dLat, dLng := evalCustomerOffset(i)
+		wantLat, wantLng := 28.6+dLat, 77.2+dLng
 		if lat != wantLat || lng != wantLng {
 			t.Fatalf("customer %d at (%v, %v), want (%v, %v)", i, lat, lng, wantLat, wantLng)
 		}
