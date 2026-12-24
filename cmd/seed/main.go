@@ -9,9 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/quantadude/tomato/internal/config"
@@ -45,6 +48,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// guard 3: the database host must be local — the dev passwords are
+	// published, so the seed must never reach a remote server
+	if err := checkSeedHost(cfg.DatabaseURL); err != nil {
+		logger.Error("refusing to seed: " + err.Error())
+		os.Exit(1)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -55,7 +65,7 @@ func main() {
 	}
 	defer db.Close()
 
-	// guard 3: the operator must name the exact database, and the connection
+	// guard 4: the operator must name the exact database, and the connection
 	// must agree, so a stray DATABASE_URL cannot silently target production
 	if err := confirmDatabase(ctx, db); err != nil {
 		logger.Error("refusing to seed: " + err.Error())
@@ -81,6 +91,39 @@ func main() {
 		logger.Error("seed failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+// checkSeedHost refuses a DATABASE_URL that points anywhere but a local
+// database: the development passwords are published, so no remote server
+// may ever receive them. pgx resolves the host exactly like the real
+// connection will (URL or DSN, including PGHOST).
+func checkSeedHost(databaseURL string) error {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return fmt.Errorf("parse DATABASE_URL: %w", err)
+	}
+	if !allowedSeedHost(cfg.Host) {
+		return fmt.Errorf("DATABASE_URL targets host %q; only localhost, a"+
+			" loopback address, a Unix socket or the compose service name"+
+			" (postgres) are allowed", cfg.Host)
+	}
+	return nil
+}
+
+// allowedSeedHost accepts local targets only: localhost, loopback IPs, Unix
+// socket paths, an unset host, and the compose postgres service.
+func allowedSeedHost(host string) bool {
+	switch host {
+	case "", "localhost", "postgres":
+		return true
+	}
+	if strings.HasPrefix(host, "/") {
+		return true // a Unix socket path
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 // confirmDatabase verifies the connection really points at the database the

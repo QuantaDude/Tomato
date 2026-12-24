@@ -75,11 +75,13 @@ Passwords are stored as bcrypt hashes. The hashes use bcrypt's minimum cost
 because these are throwaway local accounts with documented passwords (the
 same trade-off as the eval actors); never reuse them anywhere real.
 
-Three guards protect against an accidental run, and every one must pass
+Four guards protect against an accidental run, and every one must pass
 (`cmd/seed`): `SEED_DEVELOPMENT=true` — the make target sets it after
 sourcing `.env` and nothing else ever does; `APP_ENV` unset or one of
 development/dev/test/testing, so a production or staging configuration is
-rejected outright; and `SEED_ALLOWED_DATABASE` naming the exact database the
+rejected outright; a local database host — loopback, Unix socket or the
+compose service name, never a remote server (the dev passwords are
+published); and `SEED_ALLOWED_DATABASE` naming the exact database the
 connection must report, so a stray `DATABASE_URL` pointing somewhere
 unexpected is refused before a single row is written. All three are
 development-only variables; `.env.example` shows the intended values.
