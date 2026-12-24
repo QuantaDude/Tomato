@@ -95,3 +95,23 @@ func (s *Server) enqueueDispatch(ctx context.Context, order orders.Order) {
 		s.log.Error("enqueue dispatch after READY", "order_id", order.ID, "error", err)
 	}
 }
+
+// dispatchAfterDelivery is the freed-slot fast path: delivering frees a
+// rider's slot, so the oldest waiting READY order gets its dispatch
+// task in the same request instead of at the next reconciler tick.
+func (s *Server) dispatchAfterDelivery(ctx context.Context) {
+	if s.dispatch == nil || s.enqueue == nil {
+		return
+	}
+	orderID, waiting, err := s.dispatch.OldestWaiting(ctx)
+	if err != nil {
+		s.log.Error("find the oldest waiting order", "error", err)
+		return
+	}
+	if !waiting {
+		return
+	}
+	if err := s.enqueue.EnqueueDispatch(ctx, orderID.String()); err != nil {
+		s.log.Error("enqueue dispatch after delivery", "order_id", orderID, "error", err)
+	}
+}

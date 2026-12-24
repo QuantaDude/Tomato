@@ -262,6 +262,11 @@ func (s *Server) changeOrderStatus(w http.ResponseWriter, r *http.Request) {
 		// the dispatch task goes out only after the READY transaction
 		// committed; a lost enqueue is the reconciler's job to cover
 		s.enqueueDispatch(r.Context(), order)
+		// a delivery freed a rider slot: the oldest waiting READY order
+		// gets its dispatch task now, not at the next reconciler tick
+		if order.Status == orders.StatusDelivered {
+			s.dispatchAfterDelivery(r.Context())
+		}
 		writeJSON(w, http.StatusOK, order)
 	}
 }

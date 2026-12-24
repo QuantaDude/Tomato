@@ -462,6 +462,28 @@ func (s *Service) ListOffers(ctx context.Context, riderID uuid.UUID) ([]Offer, e
 	return offers, nil
 }
 
+// waitingSQL is the shared riderless-order predicate: the reconciler's
+// redispatch list and the delivery fast path ask the same question.
+const waitingSQL = `
+  WHERE status = 'READY' AND assigned_rider_id IS NULL
+    AND NOT EXISTS (SELECT 1 FROM offers
+                    WHERE order_id = orders.id AND status = 'PENDING')`
+
+// OldestWaiting returns the longest-waiting READY order with no rider
+// and no pending offer: the one a freed rider slot should reach first.
+func (s *Service) OldestWaiting(ctx context.Context) (uuid.UUID, bool, error) {
+	var id uuid.UUID
+	err := s.db.QueryRow(ctx,
+		`SELECT id FROM orders`+waitingSQL+` ORDER BY ready_at LIMIT 1`).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("find the oldest waiting order: %w", err)
+	}
+	return id, true, nil
+}
+
 // Reconcile is the 2-second safety net: expire overdue offers, then
 // re-dispatch READY orders with no rider and no pending offer. It runs
 // inside the worker; the enqueue's Unique window limits duplicates.
@@ -487,10 +509,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	}
 
 	rows, err = s.db.Query(ctx, `
-		SELECT id FROM orders
-		 WHERE status = 'READY' AND assigned_rider_id IS NULL
-		   AND NOT EXISTS (SELECT 1 FROM offers
-		                    WHERE order_id = orders.id AND status = 'PENDING')
+		SELECT id FROM orders`+waitingSQL+`
 		 ORDER BY ready_at
 		 LIMIT 500`)
 	if err != nil {

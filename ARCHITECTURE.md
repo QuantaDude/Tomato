@@ -169,6 +169,7 @@ PUBLISH rider:<riderID> {lat,lng,ts}
 ### Triggers
 
 - **Fast path:** after the READY transaction commits, enqueue `dispatch:order`.
+- **Freed slot:** after a DELIVERED transition commits, the handler also enqueues a dispatch task for the oldest waiting READY order, so a freed rider slot reaches the queue immediately instead of at the next reconciler tick.
 - **Safety net:** a reconciler runs every 2 s. It finds READY orders with no rider and no pending offer (oldest first), and expires overdue offers. This covers a crash between commit and enqueue, a Redis restart, and "no rider was free".
 
 Use `asynq.Unique(5*time.Second)` to limit duplicate jobs. Correctness does not depend on it.

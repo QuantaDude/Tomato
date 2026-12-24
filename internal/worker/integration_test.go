@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -74,6 +75,7 @@ type integrationEnv struct {
 	pool       *pgxpool.Pool
 	redis      *goredis.Client
 	server     *httpapi.Server
+	inspector  *asynq.Inspector
 	customer   auth.Actor
 	restaurant auth.Actor
 	riders     []auth.Actor
@@ -152,6 +154,12 @@ func newIntegrationEnv(t *testing.T, riderCount int) *integrationEnv {
 	}
 	t.Cleanup(func() { _ = redisClient.Close() })
 
+	inspector := asynq.NewInspector(asynq.RedisClientOpt{
+		Addr: redisAddr,
+		DB:   redisDB,
+	})
+	t.Cleanup(func() { _ = inspector.Close() })
+
 	cfg := config.Config{
 		DatabaseURL:        schemaURL,
 		RedisAddr:          redisAddr,
@@ -191,6 +199,7 @@ func newIntegrationEnv(t *testing.T, riderCount int) *integrationEnv {
 	env := &integrationEnv{
 		pool:       pool,
 		redis:      redisClient,
+		inspector:  inspector,
 		customer:   actors.Customers[0],
 		restaurant: actors.Restaurants[0],
 		riders:     actors.Riders,
@@ -437,5 +446,81 @@ func TestWorkerRunDispatchesExpiresAndHandsOverEndToEnd(t *testing.T) {
 	if state.Active != 1 || state.Reserved != 0 || state.Ignored != 0 {
 		t.Fatalf("after accept active = %d reserved = %d streak = %d, want 1/0/0",
 			state.Active, state.Reserved, state.Ignored)
+	}
+}
+
+// waitDispatchQuiescent waits until the dispatch queue has nothing
+// pending or active: an in-flight task for the waiting order would
+// swallow the delivery's enqueue inside asynq's Unique window.
+func (e *integrationEnv) waitDispatchQuiescent(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		info, err := e.inspector.GetQueueInfo(queue.QueueDispatch)
+		if err != nil {
+			t.Fatalf("inspect the dispatch queue: %v", err)
+		}
+		if info.Pending == 0 && info.Active == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dispatch queue never settled: %d pending, %d active",
+				info.Pending, info.Active)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestDeliveryFreesTheSlotAndRedispatchesTheWaitingOrder pins the
+// freed-slot fast path end to end: the delivery's enqueue becomes an
+// offer through the real worker, with only the queue pickup between.
+func TestDeliveryFreesTheSlotAndRedispatchesTheWaitingOrder(t *testing.T) {
+	env := newIntegrationEnv(t, 1)
+	rider := env.riders[0]
+	// capacity 1: the first order fills the only rider, so the second
+	// order waits until the delivery frees the slot
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE riders SET capacity = 1 WHERE id = $1`, rider.ID); err != nil {
+		t.Fatalf("cap the rider: %v", err)
+	}
+	env.pingRider(t, rider, 150)
+
+	first := env.placeOrder(t)
+	env.payOrder(t, first)
+	env.moveOrder(t, first, "ACCEPTED", env.restaurant)
+	readyAt := time.Now()
+	env.moveOrder(t, first, "READY", env.restaurant)
+	offer := env.waitForOffer(t, rider, first, readyAt.Add(offerBudget))
+	if got := env.acceptOffer(t, rider, offer); got != first {
+		t.Fatalf("accept answered with order %s, want %s", got, first)
+	}
+
+	// the second order goes READY and finds nobody free, so it waits
+	waiting := env.placeOrder(t)
+	env.payOrder(t, waiting)
+	env.moveOrder(t, waiting, "ACCEPTED", env.restaurant)
+	env.moveOrder(t, waiting, "READY", env.restaurant)
+	env.waitDispatchQuiescent(t)
+
+	before := env.enqueue.snapshot()
+	env.moveOrder(t, first, "PICKED_UP", rider)
+	if got := env.enqueue.snapshot(); len(got) != len(before) {
+		t.Fatalf("PICKED_UP enqueued %v, want nothing", got[len(before):])
+	}
+	deliveredAt := time.Now()
+	env.moveOrder(t, first, "DELIVERED", rider)
+
+	// the delivery response itself enqueued the waiting order's task
+	after := env.enqueue.snapshot()
+	if len(after) != len(before)+1 || after[len(after)-1] != waiting {
+		t.Fatalf("the delivery enqueued %v, want %v plus exactly %s",
+			after, before, waiting)
+	}
+
+	// the freed slot becomes an offer with only the queue pickup between
+	offer = env.waitForOffer(t, rider, waiting, deliveredAt.Add(offerBudget))
+	t.Logf("the waiting order was offered %v after delivery", time.Since(deliveredAt))
+	if got := env.acceptOffer(t, rider, offer); got != waiting {
+		t.Fatalf("accept answered with order %s, want %s", got, waiting)
 	}
 }
