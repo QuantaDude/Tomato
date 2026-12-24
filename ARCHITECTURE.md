@@ -35,7 +35,7 @@ internal/
   auth/              JWT, auth/role/self middleware, register, login, admin seeding
   httpapi/           router, handlers, error envelope, validation, OpenAPI, eval hooks (EVAL_ENABLED)
   orders/            state machine, idempotency (Step 2)
-  riders/            location ingestion, offline sweeper (Step 4)
+  riders/            location ingestion, offline sweeper, nearest query (Step 3)
   dispatch/          asynq handlers, offers, reconciler (Step 5)
   tracking/          SSE hub, ETA (Step 6)
   payments/          webhook verification (Step 3)

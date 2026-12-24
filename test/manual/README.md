@@ -2,8 +2,8 @@
 
 HTTPyac files that exercise the real API over HTTP: the happy paths, the
 validation and authorization failures, idempotency replay and conflict, the
-order lifecycle, and — clearly marked `PENDING` — the endpoints of the
-milestones that are not implemented yet (payments, rider location, dispatch
+order lifecycle, rider location pings, and — clearly marked `PENDING` — the
+endpoints of the milestones that are not implemented yet (payments, dispatch
 offers, SSE tracking). Nothing here changes API behavior; pending requests
 assert the documented 501.
 
@@ -42,7 +42,7 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 | `order-lifecycle.http` | the paid flow: paid gate, ACCEPTED, READY, pickup, delivery, terminal states, cancellation |
 | `idempotency.http` | replay (200), conflicts on items/restaurant/drop (422), key scoping per customer, price normalization |
 | `authorization.http` | role matrix on create/read/transition, unauthenticated calls |
-| `rider-location.http` | PENDING (Step 3): guards work, the ping itself answers 501 |
+| `rider-location.http` | ping guards (401/403), ingestion (204), validation failures |
 | `dispatch.http` | PENDING (Step 4): guards work, offers answer 501 |
 | `payments.http` | PENDING (Step 6): the webhook answers 501 |
 | `tracking.http` | PENDING (Step 5): SSE, with a curl example for later |

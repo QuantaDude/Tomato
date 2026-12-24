@@ -4,12 +4,16 @@ Order dispatch and live rider tracking backend made in Golang, with a React fron
 
 ## Status
 
-Steps 1 and 2 of `docs/MILESTONES.md` are done: auth (register, login, JWT
+Steps 1 to 3 of `docs/MILESTONES.md` are done: auth (register, login, JWT
 middleware with role and ownership guards), seeded admin, eval actors, and
 the order flow — idempotent creation whose request hash includes the
-restaurant, the transition table with role and payment gates, order events.
+restaurant, the transition table with role and payment gates, order
+events — plus the rider location store: `POST /api/riders/:id/location`
+records each ping into Redis (`GEOADD`, `ZADD`, `PUBLISH` in one atomic
+pipeline), nearest-rider queries exclude riders silent for 60 s, and the
+worker sweeps the offline ones every 10 s.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). Steps 3 to 8 build locations, dispatch, payments,
+manual suite (`test/manual/`). Steps 4 to 8 build dispatch, payments,
 tracking and support on top.
 
 ## Stack

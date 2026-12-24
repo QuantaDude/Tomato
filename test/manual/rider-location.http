@@ -1,7 +1,10 @@
-# PENDING (Step 3): POST /api/riders/{id}/location answers 501 not_implemented.
-# It needs the location ping pipeline: GEOADD riders:geo plus the
-# riders:seen freshness score (ARCHITECTURE section 6). The auth guards in
-# front of the route work today and are exercised below.
+# Location pings are live (Step 3): POST /api/riders/{id}/location
+# validates {"lat","lng"} (both required, lat between -90 and 90, lng
+# between -180 and 180) and records the position in one atomic Redis
+# pipeline — GEOADD riders:geo, ZADD riders:seen, PUBLISH rider:{id}
+# (ARCHITECTURE section 6). A rider counts as online only after the first
+# ping; nearest-rider queries exclude anyone silent for 60 s and the
+# worker's sweeper reclaims them every 10 s. Success is 204, no body.
 
 ### Login as the seeded rider 1
 # expect: 200
@@ -64,8 +67,8 @@ Content-Type: application/json
   client.test("status is 403", () => client.assert(response.status === 403));
 %}
 
-### Location ping by the rider themselves: the endpoint is pending
-# expect: 501 not_implemented
+### Location ping by the rider themselves
+# expect: 204 no content (the position is now in the location store)
 POST {{baseUrl}}/api/riders/{{rider1Id}}/location
 Authorization: Bearer {{riderToken}}
 Content-Type: application/json
@@ -73,5 +76,37 @@ Content-Type: application/json
 {"lat": 28.6135, "lng": 77.2095}
 
 > {%
-  client.test("status is 501", () => client.assert(response.status === 501));
+  client.test("status is 204", () => client.assert(response.status === 204));
+%}
+
+### Out-of-range latitude
+# expect: 400 validation_failed, fields [lat]
+POST {{baseUrl}}/api/riders/{{rider1Id}}/location
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"lat": 90.5, "lng": 77.2095}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+  client.test("code is validation_failed", () =>
+    client.assert(response.body.error.code === "validation_failed"));
+  client.test("field is lat", () =>
+    client.assert(response.body.error.details.fields[0] === "lat"));
+%}
+
+### Missing longitude
+# expect: 400 validation_failed, fields [lng]
+POST {{baseUrl}}/api/riders/{{rider1Id}}/location
+Authorization: Bearer {{riderToken}}
+Content-Type: application/json
+
+{"lat": 28.6135}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+  client.test("code is validation_failed", () =>
+    client.assert(response.body.error.code === "validation_failed"));
+  client.test("field is lng", () =>
+    client.assert(response.body.error.details.fields[0] === "lng"));
 %}
