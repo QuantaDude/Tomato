@@ -119,7 +119,7 @@ paths:
             Idempotent-Replayed header
           headers:
             Idempotent-Replayed:
-              description: 'true' when the response is a replay, absent on a fresh create
+              description: "true when the response is a replay, absent on a fresh create"
               schema: { type: string, enum: ['true'] }
           content:
             application/json:
