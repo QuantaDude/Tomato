@@ -25,7 +25,7 @@ flowchart LR
   SSE --> Client
 ```
 
-Two thin binaries, `cmd/api` and `cmd/worker`, share the same internal packages. Deploy both (see `compose.yaml`); merging or splitting them later needs no code changes.
+Two thin binaries, `cmd/api` and `cmd/worker`, share the same internal packages. Deploy both (see `compose.yaml`); merging or splitting them later needs no code changes. With `RUN_WORKER=true` the API process also runs the worker — the asynq consumer and the rider sweeper — tied to the same signal shutdown, so a single service is a valid deployment; both shapes run the same code.
 
 ```
 cmd/api/             HTTP API entry point: wiring, admin seeding, graceful shutdown
@@ -35,10 +35,11 @@ internal/
   auth/              JWT, auth/role/self middleware, register, login, admin seeding
   httpapi/           router, handlers, error envelope, validation, OpenAPI, eval hooks (EVAL_ENABLED)
   orders/            state machine, idempotency (Step 2)
+  geo/               haversine distance and travel time (section 8)
   riders/            location ingestion, offline sweeper, nearest query (Step 3)
-  dispatch/          asynq handlers, offers, reconciler (Step 5)
-  tracking/          SSE hub, ETA (Step 6)
-  payments/          webhook verification (Step 3)
+  dispatch/          asynq handlers, offers, reconciler (Step 4)
+  tracking/          SSE hub, ETA (Step 5)
+  payments/          webhook verification (Step 6)
   support/           LLM tools, delay classifier (Step 7)
   config/            environment configuration
   queue/             asynq task definitions
@@ -161,7 +162,7 @@ PUBLISH rider:<riderID> {lat,lng,ts}
 - A sweeper runs every 10 s and uses a Lua script to remove riders silent for over 60 s from both keys. The script is atomic, so a fresh ping cannot be wiped mid-sweep.
 - Dispatch also filters on `riders:seen`, so offline detection is exact even between sweeps.
 
-**Scaling.** 100 riders pinging every 5 s is 20 writes/s, and 10,000 riders is 2,000/s, well within one Redis node. Beyond that: key by city (`riders:geo:{city}`), shard with Redis Cluster, and batch location history to Postgres asynchronously if it is ever needed.
+**Scaling.** 100 riders pinging every 5 s is 20 writes/s, and 10,000 riders is 2,000/s, well within one Redis node. Beyond that: key by city (`riders:geo:{city}`), shard with Redis Cluster, and batch location history to Postgres asynchronously if it is ever needed. The location store assumes a single Redis node; on Redis Cluster the keys need hash tags (`{riders}:geo`, `{riders}:seen`) so the sweep script's two keys share a slot.
 
 ## 7. Dispatch
 
@@ -292,7 +293,7 @@ sequenceDiagram
 | Rider assigned | max(remaining prep, rider to restaurant) + restaurant to drop |
 | Picked up | rider to drop, including any earlier batched stop |
 
-Default prep time is 15 minutes. `promised_at` is set at creation and defines "late".
+`promised_at` is set at creation and defines "late": creation + 15 min prep + road-adjusted travel from the restaurant to the drop (haversine × 1.3 at 20 km/h, `internal/geo`) + 5 min buffer.
 
 ## 9. Payment webhook
 
@@ -310,7 +311,7 @@ The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The sign
 1. Read the raw body (64 KB limit) before any JSON parsing.
 2. Parse `X-Signature`. Reject a timestamp more than 300 s from server time.
 3. Compare HMAC-SHA256 of `"<t>.<raw body>"` using `hmac.Equal`. Failures return 401.
-4. In one transaction, insert `payment_events` with `ON CONFLICT DO NOTHING`. A known event id returns 200 `{"duplicate":true}` and changes nothing.
+4. In one transaction, insert `payment_events` with `ON CONFLICT DO NOTHING`. A known event id returns 200 `{"duplicate":true}` and changes nothing. A known event id whose payload or amount differs — compare `payload_hash` — returns 409.
 5. Check the order exists and `amount` equals `total` as decimals, then set `payment_status = 'SUCCEEDED'`. A mismatch rolls back.
 
 Payment does not move the order to ACCEPTED. The restaurant does that, and gets `payment_required` until the order is paid. Payment for a cancelled order is recorded as `REFUND_REQUIRED`.
