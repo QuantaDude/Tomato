@@ -37,7 +37,9 @@ on a missing `users` table. `sh scripts/migrate.sh up` still works for local
 development and shares the same `schema_migrations` bookkeeping, so the two
 paths can run in either order. The worker applies the same embedded
 migrations at boot under the same advisory lock, so either binary may start
-first against a fresh volume.
+first against a fresh volume. Without Docker, `make api` and `make worker`
+read the same `.env` in-process before anything else (the real environment
+still wins), so no shell sourcing is needed.
 
 The example values are local-only: outside `APP_ENV=development` or `test`
 the API refuses to start with the published `.env.example` JWT secret or the
@@ -77,8 +79,8 @@ because these are throwaway local accounts with documented passwords (the
 same trade-off as the eval actors); never reuse them anywhere real.
 
 Four guards protect against an accidental run, and every one must pass
-(`cmd/seed`): `SEED_DEVELOPMENT=true` — the make target sets it after
-sourcing `.env` and nothing else ever does; `APP_ENV` unset or one of
+(`cmd/seed`): `SEED_DEVELOPMENT=true` — the make target sets it, the command
+itself reads `.env` in-process, and nothing else ever does; `APP_ENV` unset or one of
 development/dev/test/testing, so a production or staging configuration is
 rejected outright; a local database host — loopback, Unix socket or the
 compose service name, never a remote server (the dev passwords are

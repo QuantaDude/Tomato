@@ -15,6 +15,13 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+	// .env read in-process, literally; the real environment wins
+	if err := config.ApplyDotEnv(".env"); err != nil {
+		logger.Error("load .env", "error", err)
+		os.Exit(1)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("load configuration", "error", err)

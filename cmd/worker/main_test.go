@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -78,5 +82,47 @@ func TestBootSchemaAppliesEveryMigrationOnce(t *testing.T) {
 	}
 	if again != 0 {
 		t.Fatalf("second bootSchema() applied = %d, want 0", again)
+	}
+}
+
+// `make worker` runs cmd/worker with no shell sourcing .env, so the binary
+// itself must read it: a database host only the file carries has to reach
+// the boot, where the migrations fail on it before Redis is ever touched.
+func TestMainReadsDotEnvBeforeConfig(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not in PATH; cannot build cmd/worker")
+	}
+	bin := filepath.Join(t.TempDir(), "worker")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build cmd/worker: %v\n%s", err, out)
+	}
+
+	dir := t.TempDir()
+	dotenv := "APP_ENV=development\n" +
+		"DATABASE_URL=postgres://tomato:tomato@dotenv-marker-host.invalid:5432/tomato?sslmode=disable\n" +
+		"JWT_SECRET=test-secret-that-is-long-enough-32\n" +
+		"WEBHOOK_SECRET=whsec_test\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotenv), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	run := exec.CommandContext(ctx, bin)
+	run.Dir = dir
+	// a minimal environment: nothing but the .env file may set the config
+	run.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+	var out bytes.Buffer
+	run.Stdout = &out
+	run.Stderr = &out
+	if err := run.Run(); err == nil {
+		t.Fatalf("startup should fail on the unresolvable host; output:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "dotenv-marker-host.invalid") {
+		t.Fatalf("output does not carry the .env marker value, so .env was not applied:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "apply database migrations") {
+		t.Fatalf("boot did not reach the migrations before anything else:\n%s", out.String())
 	}
 }
