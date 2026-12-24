@@ -12,9 +12,11 @@ import (
 
 	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/config"
+	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/httpapi"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
+	"github.com/quantadude/tomato/internal/queue"
 	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
 )
@@ -85,6 +87,17 @@ func main() {
 	defer redisClient.Close()
 	cancelStartup()
 
+	// the API only enqueues; the worker offers (section 1). Both share
+	// the same Redis, so a two-process deployment just works
+	enqueuer := queue.NewEnqueuer(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+	defer func() { _ = enqueuer.Close() }()
+	dispatchService := dispatch.NewService(db, redisClient, dispatch.Settings{
+		Rings:        cfg.DispatchRingsKm,
+		OfferTTL:     cfg.OfferTTL,
+		CooldownBase: cfg.IgnoreCooldownBase,
+		CooldownMax:  cfg.IgnoreCooldownMax,
+	}, enqueuer, logger)
+
 	api := httpapi.NewServer(httpapi.Dependencies{
 		DB:          db,
 		Redis:       redisClient,
@@ -95,7 +108,9 @@ func main() {
 			Lng:           cfg.DefaultLng,
 			RiderCapacity: cfg.DefaultRiderCapacity,
 		},
-		Logger: logger,
+		Dispatch: dispatchService,
+		Enqueue:  enqueuer,
+		Logger:   logger,
 	})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -176,7 +191,7 @@ func startWorker(ctx context.Context, cfg config.Config, logger *slog.Logger) <-
 	done := make(chan error, 1)
 	go func() {
 		logger.Info("RUN_WORKER is on: dispatch worker running in-process")
-		done <- worker.Run(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB, logger)
+		done <- worker.Run(ctx, cfg, logger)
 	}()
 	return done
 }

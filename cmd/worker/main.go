@@ -52,7 +52,7 @@ func main() {
 	}
 	cancelStartup()
 
-	if err := worker.Run(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB, logger); err != nil {
+	if err := worker.Run(ctx, cfg, logger); err != nil {
 		logger.Error("worker exited", "error", err)
 		os.Exit(1)
 	}

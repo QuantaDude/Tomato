@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/quantadude/tomato/internal/config"
+	"github.com/quantadude/tomato/internal/platform/postgres"
 )
 
 // `make api` runs cmd/api with no shell sourcing .env, so the binary itself
@@ -55,8 +59,8 @@ func TestMainReadsDotEnvBeforeConfig(t *testing.T) {
 }
 
 // startWorker must stop cleanly with the context: worker.Run returns
-// after a cancellation, so the API's shutdown is never blocked. It needs
-// a real Redis, like the worker's own tests.
+// after a cancellation, so the API's shutdown is never blocked. It
+// boots against a throwaway empty database (see emptyWorkerDatabaseURL).
 func TestStartWorkerStopsWithTheContext(t *testing.T) {
 	addr := firstSetEnv("TEST_API_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
 	if addr == "" {
@@ -64,7 +68,11 @@ func TestStartWorkerStopsWithTheContext(t *testing.T) {
 	}
 	// logical database 11: away from db 0 (app), 12 (worker), 13 (httpapi),
 	// 14 (riders) and 15 (seed)
-	cfg := config.Config{RedisAddr: addr, RedisDB: 11}
+	cfg := config.Config{
+		RedisAddr:   addr,
+		RedisDB:     11,
+		DatabaseURL: emptyWorkerDatabaseURL(t),
+	}
 	logs := make(chan string, 16)
 	logger := slog.New(slog.NewJSONHandler(&channelWriter{logs}, nil))
 
@@ -109,6 +117,40 @@ func firstSetEnv(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// emptyWorkerDatabaseURL creates a database with no schema for the
+// in-process worker: the reconciler's queries fail harmlessly instead
+// of dispatching other tests' orders. Dropped when the test is done.
+func emptyWorkerDatabaseURL(t *testing.T) string {
+	t.Helper()
+	base := firstSetEnv("TEST_DATABASE_URL", "DATABASE_URL")
+	if base == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping in-process worker test")
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	name := "worker_boot_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	admin, err := postgres.Open(context.Background(), base)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	if _, err := admin.Exec(context.Background(), "CREATE DATABASE "+name); err != nil {
+		t.Fatalf("create worker boot database: %v", err)
+	}
+	admin.Close()
+	t.Cleanup(func() {
+		closer, err := postgres.Open(context.Background(), base)
+		if err != nil {
+			return
+		}
+		defer closer.Close()
+		_, _ = closer.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name)
+	})
+	parsed.Path = "/" + name
+	return parsed.String()
 }
 
 // A worker that fails at startup - while the context is still live -
