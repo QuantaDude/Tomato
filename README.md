@@ -45,6 +45,13 @@ first against a fresh volume. Without Docker, `make api` and `make worker`
 read the same `.env` in-process before anything else (the real environment
 still wins), so no shell sourcing is needed.
 
+A single service also works: set `RUN_WORKER=true` and the API runs the
+dispatch worker (asynq consumer and the rider sweeper) in-process, tied to
+the same signal shutdown — the process exits non-zero if the worker fails.
+One binary serving HTTP and dispatching trades a little isolation for a
+smaller deployment; `cmd/worker` and the compose `worker` service stay
+available when you would rather run two.
+
 The example values are local-only: outside `APP_ENV=development` or `test`
 the API refuses to start with the published `.env.example` JWT secret or the
 default admin password, because both ship in the repository and would let

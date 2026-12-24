@@ -22,6 +22,7 @@ type Config struct {
 	DefaultLng           float64
 	DefaultRiderCapacity int
 	EvalEnabled          bool
+	RunWorker            bool
 	LogLevel             string
 }
 
@@ -88,6 +89,12 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("EVAL_ENABLED must be true or false: %w", err)
 	}
 	cfg.EvalEnabled = evalEnabled
+
+	runWorker, err := strconv.ParseBool(value("RUN_WORKER", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("RUN_WORKER must be true or false: %w", err)
+	}
+	cfg.RunWorker = runWorker
 
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")

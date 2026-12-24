@@ -15,7 +15,7 @@ func setMinimalEnv(t *testing.T, appEnv string) {
 	for _, key := range []string{"APP_ENV", "JWT_SECRET", "ADMIN_PASSWORD",
 		"ADMIN_EMAIL", "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR",
 		"WEBHOOK_SECRET", "DEFAULT_LAT", "DEFAULT_LNG", "REDIS_DB",
-		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "LOG_LEVEL"} {
+		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "RUN_WORKER", "LOG_LEVEL"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("APP_ENV", appEnv)
@@ -68,5 +68,32 @@ func TestIsDevelopmentEnv(t *testing.T) {
 		if IsDevelopmentEnv(no) {
 			t.Errorf("IsDevelopmentEnv(%q) = true, want false", no)
 		}
+	}
+}
+
+// RUN_WORKER defaults to false: two processes stay the default shape.
+func TestLoadParsesRunWorker(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.RunWorker {
+		t.Fatal("RunWorker defaults to true, want false")
+	}
+
+	t.Setenv("RUN_WORKER", "true")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with RUN_WORKER=true error = %v", err)
+	}
+	if !cfg.RunWorker {
+		t.Fatal("RunWorker = false after RUN_WORKER=true")
+	}
+
+	t.Setenv("RUN_WORKER", "maybe")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "RUN_WORKER") {
+		t.Fatalf("Load() with RUN_WORKER=maybe error = %v, want a RUN_WORKER error", err)
 	}
 }

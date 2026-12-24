@@ -15,6 +15,7 @@ import (
 	"github.com/quantadude/tomato/internal/httpapi"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
+	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
 )
 
@@ -106,6 +107,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// RUN_WORKER runs dispatch in the same process, so a single-service
+	// deployment still dispatches and sweeps (decision 12)
+	var workerDone <-chan error
+	if cfg.RunWorker {
+		workerDone = startWorker(ctx, cfg, logger)
+	}
+
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info("API listening", "addr", cfg.HTTPAddr)
@@ -125,4 +133,24 @@ func main() {
 			logger.Error("HTTP server shutdown failed", "error", err)
 		}
 	}
+	if workerDone != nil {
+		// shutdown waits for the in-process worker: a worker failure
+		// must fail the process, not leave a half-running service
+		if err := <-workerDone; err != nil {
+			logger.Error("in-process worker failed", "error", err)
+			os.Exit(1)
+		}
+	}
+}
+
+// startWorker runs the dispatch worker in-process when RUN_WORKER is on.
+// The result channel yields worker.Run's error once ctx is cancelled or
+// the worker fails on its own, so the caller's shutdown can wait for it.
+func startWorker(ctx context.Context, cfg config.Config, logger *slog.Logger) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		logger.Info("RUN_WORKER is on: dispatch worker running in-process")
+		done <- worker.Run(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB, logger)
+	}()
+	return done
 }

@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/quantadude/tomato/internal/config"
 )
 
 // `make api` runs cmd/api with no shell sourcing .env, so the binary itself
@@ -44,4 +50,61 @@ func TestMainReadsDotEnvBeforeConfig(t *testing.T) {
 	if !strings.Contains(out.String(), "dotenv-marker-host.invalid") {
 		t.Fatalf("output does not carry the .env marker value, so .env was not applied:\n%s", out.String())
 	}
+}
+
+// startWorker must stop cleanly with the context: worker.Run returns
+// after a cancellation, so the API's shutdown is never blocked. It needs
+// a real Redis, like the worker's own tests.
+func TestStartWorkerStopsWithTheContext(t *testing.T) {
+	addr := firstSetEnv("TEST_API_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_ADDR not set; skipping in-process worker test")
+	}
+	// logical database 11: away from db 0 (app), 12 (worker), 13 (httpapi),
+	// 14 (riders) and 15 (seed)
+	cfg := config.Config{RedisAddr: addr, RedisDB: 11}
+	logs := make(chan string, 16)
+	logger := slog.New(slog.NewJSONHandler(&channelWriter{logs}, nil))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startWorker(ctx, cfg, logger)
+
+	// cancelling during boot would race the connection; wait for the
+	// worker to announce itself, the way a long-lived process would
+	bootDeadline := time.After(10 * time.Second)
+	for started := false; !started; {
+		select {
+		case line := <-logs:
+			started = strings.Contains(line, "worker started")
+		case <-bootDeadline:
+			t.Fatal("in-process worker never started")
+		}
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("startWorker returned %v, want nil after cancel", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("startWorker did not stop after the context was cancelled")
+	}
+}
+
+// channelWriter hands each log line to the test as it is emitted.
+type channelWriter struct{ out chan string }
+
+func (w *channelWriter) Write(p []byte) (int, error) {
+	w.out <- string(p)
+	return len(p), nil
+}
+
+func firstSetEnv(names ...string) string {
+	for _, name := range names {
+		if v := os.Getenv(name); v != "" {
+			return v
+		}
+	}
+	return ""
 }
