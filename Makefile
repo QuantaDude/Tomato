@@ -15,22 +15,20 @@ api:
 worker:
 	go run ./cmd/worker
 
-# Development-only dataset. Sources .env when present, then requires the
-# seed's own opt-in flag so it can never run against a stray database.
+# Development-only dataset. cmd/seed reads .env itself (literally, no shell
+# expansion) and requires the seed's own opt-in flag so it can never run
+# against a stray database.
 seed-dev:
-	@set -a; [ -f .env ] && . ./.env; set +a; \
 	SEED_DEVELOPMENT=true go run ./cmd/seed
 
 # Same guards as seed-dev, but restores the seed-owned scenarios after
 # manual play has progressed them; unrelated records are untouched.
 reset-seed-dev:
-	@set -a; [ -f .env ] && . ./.env; set +a; \
 	SEED_DEVELOPMENT=true go run ./cmd/seed --reset
 
 # Keeps the seeded riders' Redis presence fresh (every 5 s) so dispatch
 # testing sees a live fleet; the same opt-in guards as the seed apply.
 ping-riders:
-	@set -a; [ -f .env ] && . ./.env; set +a; \
 	SEED_DEVELOPMENT=true go run ./cmd/ping-riders
 
 test:

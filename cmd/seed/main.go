@@ -29,6 +29,13 @@ func main() {
 		"restore the seed-owned records to their documented scenarios (make reset-seed-dev)")
 	flag.Parse()
 
+	// .env is read in-process and literally (no shell expansion), so values
+	// with spaces or $ survive; the real environment always wins
+	if err := config.ApplyDotEnv(".env"); err != nil {
+		logger.Error("load .env", "error", err)
+		os.Exit(1)
+	}
+
 	// guard 1: explicit opt-in, never set by the application itself
 	if os.Getenv("SEED_DEVELOPMENT") != "true" {
 		logger.Error("refusing to seed: SEED_DEVELOPMENT=true is required " +
