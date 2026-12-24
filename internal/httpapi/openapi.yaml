@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Tomato API
-  version: 0.3.0
+  version: 0.4.0
   description: Order dispatch and live rider tracking backend. Implementation is in progress.
 servers:
   - url: http://localhost:8080
@@ -178,19 +178,38 @@ paths:
   /api/orders/{id}/track:
     get:
       summary: Subscribe to live order updates using Server-Sent Events
-      description: PENDING (Step 6) — currently answers 501 not_implemented;
-        the SSE contract below is the target shape.
+      description: >
+        The SSE stream of one order (owner customer or admin). The first
+        event is a snapshot carrying the full order JSON, the assigned
+        rider's last known position and the current ETA; then status,
+        assigned and location events arrive as they happen, each with the
+        ETA it implies. A heartbeat comment fires every 15 s on the same
+        tick that re-reads the order, so a lost pub/sub event is delayed,
+        never lost. The stream closes after the status event for
+        DELIVERED or CANCELLED — a stream opened on an order that is
+        already over answers one snapshot and closes. No timeout applies
+        to this route.
       parameters:
         - $ref: '#/components/parameters/OrderID'
+        - name: access_token
+          in: query
+          required: false
+          description: >
+            JWT for browser EventSource clients, which cannot set
+            headers; lifted into the Authorization header and stripped
+            from the request URL, and never logged. An explicit
+            Authorization header wins when both are present.
+          schema: { type: string }
       responses:
         '200':
-          description: SSE stream
+          description: SSE stream of snapshot, status, assigned and location events
           content:
             text/event-stream:
               schema: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '501': { $ref: '#/components/responses/NotImplemented' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping

@@ -1,16 +1,16 @@
-# PENDING (Step 5): SSE order tracking answers 501 not_implemented.
-# It needs the streaming gateway: subscribe before the snapshot, then push
-# snapshot/status/assigned/location events with a 15 s heartbeat
-# (ARCHITECTURE section 8). Once it exists, this connection is a stream, not
-# a request/response pair, so run it with curl (EventSource semantics):
+# SSE order tracking (Step 5). A live order keeps the connection open —
+# snapshot, then assigned, location and status events with a 15 s
+# heartbeat, closing after the DELIVERED or CANCELLED status event — so
+# the automated requests below stream an order this file first drives to
+# a terminal state. For a live order, run the stream with curl:
 #
 #   curl -N -H "Authorization: Bearer <token>" \
 #     {{baseUrl}}/api/orders/<order-id>/track
 #
-# EventSource cannot set headers, so the route will also accept
-# ?access_token=<token> on the query string; keep tokens out of logs.
+# EventSource cannot set headers, so the stream also accepts
+# ?access_token=<token> on the query string; the token is never logged.
 
-### Login as the seeded customer
+### Login as the customer
 # expect: 200
 # @name login
 POST {{baseUrl}}/api/auth/login
@@ -23,15 +23,6 @@ Content-Type: application/json
   client.test("status is 200", () => client.assert(response.status === 200));
 %}
 
-### Tracking for a real order id: the endpoint is pending
-# expect: 501 not_implemented (customers and admins may call it)
-GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
-Authorization: Bearer {{token}}
-
-> {%
-  client.test("status is 501", () => client.assert(response.status === 501));
-%}
-
 ### Tracking without a token
 # expect: 401 unauthenticated
 GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
@@ -42,6 +33,7 @@ GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
 
 ### Login as a restaurant for the role check
 # expect: 200
+# @name loginRestaurant
 POST {{baseUrl}}/api/auth/login
 Content-Type: application/json
 
@@ -52,11 +44,64 @@ Content-Type: application/json
   client.test("status is 200", () => client.assert(response.status === 200));
 %}
 
-###
+### The restaurant role cannot track (customers and admins only)
 # expect: 403 forbidden
 GET {{baseUrl}}/api/orders/123e4567-e89b-12d3-a456-426614174333/track
 Authorization: Bearer {{restaurantToken}}
 
 > {%
   client.test("status is 403", () => client.assert(response.status === 403));
+%}
+
+### A malformed order id is a 400 before anything streams
+# expect: 400 validation_failed
+GET {{baseUrl}}/api/orders/not-a-uuid/track
+Authorization: Bearer {{token}}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Place a fresh order this file will stream
+# expect: 201
+# @name trackOrder
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{token}}
+Idempotency-Key: manual-track-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [{"name": "Masala Dosa", "qty": 1, "price": 120.00}]
+}
+
+> {%
+  client.global.set("trackOrderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+%}
+
+### The customer cancels it, so the stream below is finite
+# expect: 200 CANCELLED
+POST {{baseUrl}}/api/orders/{{trackOrderId}}/status
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"status": "CANCELLED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Stream the cancelled order over ?access_token=: one snapshot, then close
+# expect: 200 text/event-stream whose body carries the snapshot and CANCELLED
+GET {{baseUrl}}/api/orders/{{trackOrderId}}/track?access_token={{token}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("content type is the event stream", () =>
+    client.assert(response.headers.headers["content-type"].includes("text/event-stream")));
+  client.test("the stream opens with a snapshot", () =>
+    client.assert(response.body.includes("event: snapshot")));
+  client.test("the snapshot carries the cancelled order", () =>
+    client.assert(response.body.includes("CANCELLED")));
 %}

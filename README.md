@@ -4,17 +4,22 @@ Order dispatch and live rider tracking backend made in Golang, with a React fron
 
 ## Status
 
-Steps 1 to 3 of `docs/MILESTONES.md` are done: auth (register, login, JWT
-middleware with role and ownership guards), seeded admin, eval actors, and
-the order flow — idempotent creation whose request hash includes the
+Steps 1 to 5 of `docs/MILESTONES.md` are done: auth (register, login, JWT
+middleware with role and ownership guards), seeded admin, eval actors, the
+order flow — idempotent creation whose request hash includes the
 restaurant, the transition table with role and payment gates, order
-events — plus the rider location store: `POST /api/riders/:id/location`
-records each ping into Redis (`GEOADD`, `ZADD`, `PUBLISH` in one atomic
-pipeline), nearest-rider queries exclude riders silent for 60 s, and the
-worker sweeps the offline ones every 10 s.
+events — the rider location store (`POST /api/riders/:id/location`
+records each ping into Redis as one atomic `GEOADD`, `ZADD`, `PUBLISH`
+pipeline, nearest-rider queries exclude riders silent for 60 s, and the
+worker sweeps the offline ones every 10 s), dispatch (asynq worker,
+offering, offer expiry with the ignore cooldown, the reconciler safety
+net) and live tracking: `GET /api/orders/:id/track` streams Server-Sent
+events — a snapshot, then `assigned`, `location` and `status` events
+with an ETA that moves with the rider and a 15 s heartbeat, closing
+after `DELIVERED` or `CANCELLED`.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). Steps 4 to 8 build dispatch, payments,
-tracking and support on top.
+manual suite (`test/manual/`). Steps 6 to 8 build payments, support and
+the simulator on top.
 
 ## Stack
 
@@ -23,7 +28,8 @@ tracking and support on top.
 - PostgreSQL via pgx (raw SQL, no ORM)
 - Redis via go-redis (GEO index, ephemeral rider presence, and broker)
 - Asynq for background jobs
-- Server-Sent Events for order tracking (planned)
+- Server-Sent Events for order tracking (`GET /api/orders/:id/track`, also
+  with `?access_token=` for browser EventSource)
 - JWT auth with bcrypt password hashing (role authorization middleware)
 
 ## Quick start
@@ -114,14 +120,13 @@ seeded riders' `active_orders` is reconciled from the live assignments, so a
 rerun — or manual play in between runs — converges on the same state without
 duplicates. A rerun never rewinds, though: an order that manual play already
 progressed stays where it is, and records the seed does not own are never
-touched. Two limitations until their milestones land: order scenarios are
-marked paid directly (the payment webhook is Step 6) and the assigned READY
-order is assigned directly (dispatch is Step 4) — though each assigned
-scenario also carries its ACCEPTED offer row, so dispatch and ops code see
-the consistent shape. Redis receives the
+touched. One limitation remains until its milestone lands: order scenarios
+are marked paid directly (the payment webhook is Step 6). The assigned
+READY order is assigned the way dispatch would assign it — and each
+assigned scenario also carries its ACCEPTED offer row, so dispatch and
+ops code see the consistent shape. Redis receives the
 `riders:geo` GEO entries and `riders:seen` freshness scores for the six
-online riders, following the ARCHITECTURE section 6 key scheme; nothing
-reads them until rider ingestion and dispatch are implemented. The seeded
+online riders, following the ARCHITECTURE section 6 key scheme. The seeded
 seen scores are 10 to 50 seconds old, so the fleet ages out of the 60 s
 freshness window within a minute: run `make ping-riders` alongside dispatch
 testing to refresh the six online riders every 5 seconds (the simulator can

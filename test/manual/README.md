@@ -2,10 +2,10 @@
 
 HTTPyac files that exercise the real API over HTTP: the happy paths, the
 validation and authorization failures, idempotency replay and conflict, the
-order lifecycle, rider location pings, and — clearly marked `PENDING` — the
-endpoints of the milestones that are not implemented yet (payments, dispatch
-offers, SSE tracking). Nothing here changes API behavior; pending requests
-assert the documented 501.
+order lifecycle, rider location pings, dispatch offers and SSE order
+tracking, and — clearly marked `PENDING` — the endpoints of the milestones
+that are not implemented yet (payments). Nothing here changes API behavior;
+pending requests assert the documented 501.
 
 ## Run them
 
@@ -45,7 +45,7 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 | `rider-location.http` | ping guards (401/403), ingestion (204), validation failures |
 | `dispatch.http` | offer guards (401/403), live offer list (200, required keys), accepting a nonexistent offer (404), malformed offer id (400) |
 | `payments.http` | PENDING (Step 6): the webhook answers 501 |
-| `tracking.http` | PENDING (Step 5): SSE, with a curl example for later |
+| `tracking.http` | SSE tracking: guards (401/403/400), a stream over `?access_token=` on an order the file drives to a terminal state (snapshot then close), and the `curl -N` example for a live order |
 
 ## Caveats
 
@@ -70,8 +70,11 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
   `TestConcurrentSameKeyDifferentRestaurants`), not by this suite.
 - `payments.http` cannot demonstrate the signature check yet; the placeholder
   request only proves the route exists and answers 501.
-- SSE tracking is a streaming connection, not request/response; the file
-  contains a `curl -N` example to use once Step 5 lands.
+- SSE tracking is a streaming connection, not request/response; the
+  automated requests in `tracking.http` stream an order the file itself
+  drives to a terminal state (one snapshot, then the close), so they
+  complete. A live order keeps the connection open — use the file's
+  `curl -N` example for that.
 
 ## CI
 
