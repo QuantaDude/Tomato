@@ -52,7 +52,7 @@ internal/httpapi/openapi.yaml   embedded and served at /docs
 
 | Table | Key columns | Guarantees |
 |---|---|---|
-| `users` | id, email, password_hash, role | role is customer, restaurant, rider or admin |
+| `users` | id, email, password_hash, role | role is customer, restaurant, rider or admin; emails are stored lowercase (`CHECK (email = lower(email))`) |
 | `customers`, `restaurants` | id (= `users.id`), name, lat, lng | restaurant location is required for dispatch |
 | `riders` | id (= `users.id`), capacity, active_orders, reserved_orders, is_available, idle_since, ignored_streak, cooldown_until | `CHECK (active_orders + reserved_orders <= capacity)`; the last three are fairness columns, written only by accept, expiry and slot release (section 7) |
 | `orders` | id, customer_id, restaurant_id, assigned_rider_id, idempotency_key, request_hash, status, payment_status, items, total, delivery_lat/lng, promised_at, ready_at | `UNIQUE (customer_id, idempotency_key)`, one `assigned_rider_id`, and `CHECK`s that block a rider before READY and acceptance before payment |
@@ -60,7 +60,7 @@ internal/httpapi/openapi.yaml   embedded and served at /docs
 | `order_events` | id, order_id, event_type, actor_id, payload, created_at | audit trail for support and delay reasons |
 | `payment_events` | id, provider_event_id, order_id, amount, payload_hash | `provider_event_id` is `UNIQUE` |
 
-The profile tables share their primary key with `users`, so the JWT `sub` is the id used in every route. The schema lives in `migrations/`: `000001` users and profiles, `000002` orders, offers and events, `000003` rider fairness columns.
+The profile tables share their primary key with `users`, so the JWT `sub` is the id used in every route. The schema lives in `migrations/`: `000001` users and profiles, `000002` orders, offers and events, `000003` rider fairness columns, `000004` lowercased emails.
 
 ```sql
 CREATE UNIQUE INDEX offers_one_live_per_order_idx

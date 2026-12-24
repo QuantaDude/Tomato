@@ -181,6 +181,72 @@ func TestApplyWaitsForTheAdvisoryLock(t *testing.T) {
 	}
 }
 
+// TestApplyLowercasesStoredEmailsAndPinsThem: registration lowercases
+// before insert, so migration 000004 must fold any pre-migration rows and
+// the CHECK must keep every future write lowercase, from SQL as well.
+func TestApplyLowercasesStoredEmailsAndPinsThem(t *testing.T) {
+	t.Parallel()
+	pool, schemaURL := withTempSchema(t)
+
+	// a pre-migration database: 000001 to 000003 applied the way
+	// scripts/migrate.sh applies them, holding a mixed-case email
+	if _, err := pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	for _, version := range []string{
+		"000001_init", "000002_orders_dispatch", "000003_rider_dispatch_fairness",
+	} {
+		raw, err := files.ReadFile(version + ".up.sql")
+		if err != nil {
+			t.Fatalf("read %s: %v", version, err)
+		}
+		if err := postgres.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, stripTransactions(string(raw))); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s like migrate.sh: %v", version, err)
+		}
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO users (email, password_hash, role) VALUES ($1, 'h', 'customer')`,
+		"Dev.MixedCase@Tomato.LOCAL"); err != nil {
+		t.Fatalf("insert mixed-case user: %v", err)
+	}
+
+	// Apply runs exactly 000004 and folds the stored spelling
+	applied, err := Apply(context.Background(), schemaURL)
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("Apply() applied = %d, want 1 (only 000004)", applied)
+	}
+	var folded string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT email FROM users WHERE password_hash = 'h'`).Scan(&folded); err != nil {
+		t.Fatalf("read folded email: %v", err)
+	}
+	if folded != "dev.mixedcase@tomato.local" {
+		t.Fatalf("stored email = %q, want the lowercased spelling", folded)
+	}
+
+	// the CHECK refuses mixed case from any writer; lowercase still passes
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO users (email, password_hash, role) VALUES ($1, 'h2', 'customer')`,
+		"Another@Mixed.LOCAL"); err == nil {
+		t.Fatal("mixed-case insert accepted after 000004, want the CHECK to refuse it")
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO users (email, password_hash, role) VALUES ($1, 'h3', 'customer')`,
+		"another@lower.local"); err != nil {
+		t.Fatalf("lowercase insert refused after 000004: %v", err)
+	}
+}
+
 // embeddedUpFiles lists the embedded migration files in sorted order.
 func embeddedUpFiles() []string {
 	entries, err := files.ReadDir(".")
