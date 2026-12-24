@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (uuid.UUID, er
 	if s.db == nil {
 		return uuid.Nil, ErrNotConfigured
 	}
+	// emails are case-insensitive identifiers: store and compare one spelling
+	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("hash password: %w", err)
@@ -141,6 +144,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (LoginResul
 	if s.db == nil {
 		return LoginResult{}, ErrNotConfigured
 	}
+	email = strings.ToLower(strings.TrimSpace(email))
 	var (
 		id   uuid.UUID
 		hash string
@@ -168,6 +172,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (LoginResul
 // EnsureAdmin upserts the admin account from env. The WHERE clause keeps a
 // regular account that happens to share the email untouched.
 func EnsureAdmin(ctx context.Context, db *pgxpool.Pool, email, password string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("hash admin password: %w", err)
