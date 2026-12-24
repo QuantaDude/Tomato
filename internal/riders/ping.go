@@ -17,10 +17,9 @@ type PingEvent struct {
 	Ts  int64   `json:"ts"`
 }
 
-// Ping records one rider location ping in a single atomic Redis
-// transaction: the geo position, the freshness score and the pub/sub
-// event (section 6). MULTI keeps the sweeper from splitting a ping, so a
-// rider who just pinged can never be wiped mid-flight.
+// Ping records one rider location ping in one atomic Redis transaction
+// (GEOADD, ZADD, PUBLISH — section 6). MULTI keeps a concurrent sweep
+// from splitting a ping, so a rider who just pinged is never wiped.
 func Ping(ctx context.Context, client *goredis.Client, riderID string, lat, lng float64) error {
 	if client == nil {
 		return fmt.Errorf("ping rider: no Redis client")

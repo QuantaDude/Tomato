@@ -11,10 +11,9 @@ import (
 // hold the Redis lock for long stretches.
 const sweepBatch = 500
 
-// sweepScript removes riders whose freshness score reached the cutoff from
-// riders:seen and riders:geo. Geo keys are zsets underneath, so ZREM drops
-// the position; the script is atomic, so a ping that lands mid-sweep is
-// judged by its own fresh score, never wiped.
+// sweepScript removes riders whose freshness reached the cutoff from
+// riders:seen and riders:geo (geo keys are zsets, so ZREM drops the
+// position). It is atomic: a ping landing mid-sweep keeps its fresh score.
 var sweepScript = goredis.NewScript(`
 local stale = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
 for _, member in ipairs(stale) do
@@ -25,9 +24,8 @@ return #stale
 `)
 
 // Sweep removes riders silent for OnlineWindow or more from the location
-// store and returns how many went. Nothing depends on it for correctness:
-// Nearest filters on riders:seen anyway, so the sweep only reclaims the
-// geo entries and memory.
+// store and returns how many went. It only reclaims: Nearest filters on
+// riders:seen, so nothing correctness-relevant depends on it.
 func Sweep(ctx context.Context, client *goredis.Client) (int, error) {
 	if client == nil {
 		return 0, fmt.Errorf("sweep rider presence: no Redis client")

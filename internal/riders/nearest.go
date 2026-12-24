@@ -15,11 +15,9 @@ type RiderAt struct {
 	DistanceM float64
 }
 
-// Nearest returns the riders within radiusKm of the point, nearest first,
-// capped after max geo candidates. Riders whose last ping is not inside
-// OnlineWindow are excluded even before the sweeper runs, so offline
-// detection is exact at any moment; the cap applies to the geo scan,
-// before that filter, exactly as section 7 composes the two steps.
+// Nearest returns the riders within radiusKm, nearest first, capped after
+// max geo candidates. Riders silent past OnlineWindow are excluded even
+// before the sweeper runs; the cap applies before that filter (section 7).
 func Nearest(ctx context.Context, client *goredis.Client, lat, lng, radiusKm float64, max int) ([]RiderAt, error) {
 	if client == nil {
 		return nil, fmt.Errorf("nearest riders: no Redis client")
