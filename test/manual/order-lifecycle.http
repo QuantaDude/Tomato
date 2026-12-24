@@ -157,7 +157,7 @@ Content-Type: application/json
 %}
 
 ###
-# expect: 200 with the seeded order (idempotent replay)
+# expect: 201 with Idempotent-Replayed: true (idempotent replay of the seeded order)
 POST {{baseUrl}}/api/orders
 Authorization: Bearer {{customer3Token}}
 Idempotency-Key: dev-seed-ready-assigned
@@ -173,7 +173,8 @@ Content-Type: application/json
 
 > {%
   client.global.set("assignedOrderId", response.body.id);
-  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("status is 201", () => client.assert(response.status === 201));
+  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
 %}
 
 ### Login as an unassigned rider

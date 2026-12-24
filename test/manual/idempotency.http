@@ -45,7 +45,7 @@ Content-Type: application/json
 %}
 
 ### Replay: same key, same body, same restaurant
-# expect: 200 with the same order id and total 500.00
+# expect: 201 with Idempotent-Replayed: true, the same order id and total 500.00
 POST {{baseUrl}}/api/orders
 Authorization: Bearer {{token}}
 Idempotency-Key: {{key}}
@@ -57,7 +57,8 @@ Content-Type: application/json
 }
 
 > {%
-  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("status is 201", () => client.assert(response.status === 201));
+  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
 %}
 
 ### Same key, different items
@@ -142,7 +143,7 @@ Content-Type: application/json
 %}
 
 ### Replay with the two-decimal spelling
-# expect: 200 replay (the canonical hash normalized 40.5 to 40.50)
+# expect: 201 replay with Idempotent-Replayed (the canonical hash normalized 40.5 to 40.50)
 POST {{baseUrl}}/api/orders
 Authorization: Bearer {{token}}
 Idempotency-Key: {{normKey}}
@@ -154,5 +155,6 @@ Content-Type: application/json
 }
 
 > {%
-  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("status is 201", () => client.assert(response.status === 201));
+  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
 %}

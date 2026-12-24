@@ -189,18 +189,32 @@ func TestCreateOrderIdempotentReplay(t *testing.T) {
 	t.Parallel()
 	env := newOrderTestEnv(t)
 	key := "replay-" + uuid.NewString()
-	first := env.createOrder(t, env.customer.Token, key, env.body())
+
+	first := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, env.body())
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d, want %d (%s)", first.Code, http.StatusCreated, first.Body.String())
+	}
+	if got := first.Header().Get("Idempotent-Replayed"); got != "" {
+		t.Fatalf("first create carries Idempotent-Replayed = %q, want none", got)
+	}
+	var created orders.Order
+	if err := json.Unmarshal(first.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created order: %v", err)
+	}
 
 	recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, env.body())
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("replay status = %d, want 200 (%s)", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("replay status = %d, want %d (%s)", recorder.Code, http.StatusCreated, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Idempotent-Replayed"); got != "true" {
+		t.Fatalf("replay Idempotent-Replayed = %q, want true", got)
 	}
 	var replay orders.Order
 	if err := json.Unmarshal(recorder.Body.Bytes(), &replay); err != nil {
 		t.Fatalf("decode replay: %v", err)
 	}
-	if replay.ID != first.ID {
-		t.Fatalf("replay id = %s, want %s", replay.ID, first.ID)
+	if replay.ID != created.ID {
+		t.Fatalf("replay id = %s, want %s", replay.ID, created.ID)
 	}
 
 	var count int
@@ -318,6 +332,7 @@ func TestConcurrentSameKeyDifferentRestaurants(t *testing.T) {
 	const calls = 20
 	type result struct {
 		status int
+		replay bool
 		order  orders.Order
 		err    error
 	}
@@ -336,7 +351,9 @@ func TestConcurrentSameKeyDifferentRestaurants(t *testing.T) {
 			recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, body)
 			var order orders.Order
 			err := json.Unmarshal(recorder.Body.Bytes(), &order)
-			results <- result{status: recorder.Code, order: order, err: err}
+			results <- result{status: recorder.Code,
+				replay: recorder.Header().Get("Idempotent-Replayed") == "true",
+				order:  order, err: err}
 		}()
 	}
 	close(start)
@@ -346,16 +363,20 @@ func TestConcurrentSameKeyDifferentRestaurants(t *testing.T) {
 	created, conflict, replayed := 0, 0, 0
 	var winner orders.Order
 	for res := range results {
-		switch res.status {
-		case http.StatusCreated:
+		switch {
+		case res.status == http.StatusCreated && res.replay:
+			replayed++
+		case res.status == http.StatusCreated:
 			created++
 			winner = res.order
-		case http.StatusUnprocessableEntity:
+		case res.status == http.StatusUnprocessableEntity:
 			conflict++
-		case http.StatusOK:
-			replayed++
+		default:
+			t.Errorf("unexpected status %d", res.status)
+		}
+		if res.status == http.StatusCreated {
 			if res.err != nil {
-				t.Fatalf("replay body did not decode: %v", res.err)
+				t.Fatalf("response body did not decode: %v", res.err)
 			}
 			if res.order.ID != winner.ID && winner.ID != uuid.Nil {
 				t.Fatalf("replay id = %s, want the winner's %s", res.order.ID, winner.ID)
@@ -363,8 +384,6 @@ func TestConcurrentSameKeyDifferentRestaurants(t *testing.T) {
 			if winner.ID == uuid.Nil {
 				winner = res.order
 			}
-		default:
-			t.Errorf("unexpected status %d", res.status)
 		}
 	}
 	if created != 1 || created+replayed+conflict != calls {
@@ -399,6 +418,7 @@ func TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder(t *testing.T) {
 	const calls = 50
 	type result struct {
 		status int
+		replay bool
 		order  orders.Order
 		err    error
 	}
@@ -413,7 +433,9 @@ func TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder(t *testing.T) {
 			recorder := env.doOrder(t, http.MethodPost, "/api/orders", env.customer.Token, key, body)
 			var order orders.Order
 			err := json.Unmarshal(recorder.Body.Bytes(), &order)
-			results <- result{status: recorder.Code, order: order, err: err}
+			results <- result{status: recorder.Code,
+				replay: recorder.Header().Get("Idempotent-Replayed") == "true",
+				order:  order, err: err}
 		}()
 	}
 	close(start)
@@ -423,14 +445,19 @@ func TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder(t *testing.T) {
 	created, replayed, failed := 0, 0, 0
 	var orderID uuid.UUID
 	for res := range results {
-		switch res.status {
-		case http.StatusCreated:
+		switch {
+		case res.status == http.StatusCreated && res.replay:
+			replayed++
+		case res.status == http.StatusCreated:
 			created++
 			orderID = res.order.ID
-		case http.StatusOK:
-			replayed++
+		default:
+			failed++
+			t.Errorf("unexpected status %d", res.status)
+		}
+		if res.status == http.StatusCreated {
 			if res.err != nil {
-				t.Fatalf("replay body did not decode: %v", res.err)
+				t.Fatalf("response body did not decode: %v", res.err)
 			}
 			if res.order.ID != orderID && orderID != uuid.Nil {
 				t.Fatalf("replay id = %s, want %s", res.order.ID, orderID)
@@ -438,9 +465,6 @@ func TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder(t *testing.T) {
 			if orderID == uuid.Nil {
 				orderID = res.order.ID
 			}
-		default:
-			failed++
-			t.Errorf("unexpected status %d", res.status)
 		}
 	}
 	if failed != 0 || created != 1 || replayed != calls-1 {

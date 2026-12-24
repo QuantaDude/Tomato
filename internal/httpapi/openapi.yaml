@@ -114,12 +114,13 @@ paths:
             schema: { $ref: '#/components/schemas/CreateOrderRequest' }
       responses:
         '201':
-          description: Order created
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Order' }
-        '200':
-          description: Replay of the same key and body; returns the original order
+          description: Order created; a replay of the same key and body
+            returns the original order with this same status and an
+            Idempotent-Replayed header
+          headers:
+            Idempotent-Replayed:
+              description: 'true' when the response is a replay, absent on a fresh create
+              schema: { type: string, enum: ['true'] }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Order' }

@@ -99,11 +99,13 @@ func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("create order", "error", err)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "order creation failed", nil)
 	default:
-		status := http.StatusOK
-		if created {
-			status = http.StatusCreated
+		// DECISIONS 16: a replay returns the original order under the
+		// original 201 status, marked with Idempotent-Replayed, so both
+		// responses have the same status and shape
+		if !created {
+			w.Header().Set("Idempotent-Replayed", "true")
 		}
-		writeJSON(w, status, order)
+		writeJSON(w, http.StatusCreated, order)
 	}
 }
 
