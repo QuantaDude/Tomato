@@ -55,6 +55,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		OfferTTL:     cfg.OfferTTL,
 		CooldownBase: cfg.IgnoreCooldownBase,
 		CooldownMax:  cfg.IgnoreCooldownMax,
+		MaxWait:      cfg.DispatchMaxWait,
 	}, enqueuer, logger)
 
 	go reconcileLoop(ctx, dispatchService, ReconcileInterval, logger)

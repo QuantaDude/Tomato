@@ -108,6 +108,7 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	t.Setenv("DISPATCH_RINGS_KM", "1,3,5")
 	t.Setenv("IGNORE_COOLDOWN_BASE", "90s")
 	t.Setenv("IGNORE_COOLDOWN_MAX", "5m")
+	t.Setenv("DISPATCH_MAX_WAIT", "3m")
 
 	cfg, err := Load()
 	if err != nil {
@@ -122,9 +123,12 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	if cfg.IgnoreCooldownBase != 90*time.Second || cfg.IgnoreCooldownMax != 5*time.Minute {
 		t.Fatalf("cooldowns = %v/%v, want 90s/5m", cfg.IgnoreCooldownBase, cfg.IgnoreCooldownMax)
 	}
+	if cfg.DispatchMaxWait != 3*time.Minute {
+		t.Fatalf("DispatchMaxWait = %v, want 3m", cfg.DispatchMaxWait)
+	}
 
-	// defaults: one 5 km ring, 30 s offers, 2m..10m cooldown
-	for _, key := range []string{"OFFER_TTL", "DISPATCH_RINGS_KM", "IGNORE_COOLDOWN_BASE", "IGNORE_COOLDOWN_MAX"} {
+	// defaults: one 5 km ring, 30 s offers, 2m..10m cooldown, 10m max wait
+	for _, key := range []string{"OFFER_TTL", "DISPATCH_RINGS_KM", "IGNORE_COOLDOWN_BASE", "IGNORE_COOLDOWN_MAX", "DISPATCH_MAX_WAIT"} {
 		t.Setenv(key, "")
 	}
 	cfg, err = Load()
@@ -137,6 +141,9 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	if cfg.IgnoreCooldownBase != 2*time.Minute || cfg.IgnoreCooldownMax != 10*time.Minute {
 		t.Fatalf("cooldown defaults = %v/%v", cfg.IgnoreCooldownBase, cfg.IgnoreCooldownMax)
 	}
+	if cfg.DispatchMaxWait != 10*time.Minute {
+		t.Fatalf("DispatchMaxWait default = %v, want 10m", cfg.DispatchMaxWait)
+	}
 
 	// nonsense is refused at boot, not silently half-configured
 	t.Setenv("DISPATCH_RINGS_KM", "soon,5")
@@ -147,5 +154,14 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	t.Setenv("IGNORE_COOLDOWN_MAX", "1m")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IGNORE_COOLDOWN_MAX") {
 		t.Fatalf("max below base error = %v, want an IGNORE_COOLDOWN_MAX error", err)
+	}
+	t.Setenv("IGNORE_COOLDOWN_MAX", "10m")
+	t.Setenv("DISPATCH_MAX_WAIT", "soon")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "DISPATCH_MAX_WAIT") {
+		t.Fatalf("max wait with a non-duration error = %v, want a DISPATCH_MAX_WAIT error", err)
+	}
+	t.Setenv("DISPATCH_MAX_WAIT", "-5m")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "DISPATCH_MAX_WAIT") {
+		t.Fatalf("negative max wait error = %v, want a DISPATCH_MAX_WAIT error", err)
 	}
 }

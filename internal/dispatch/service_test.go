@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/migrations"
 )
 
 // fakeEnqueuer records what the service schedules, so tests assert the
@@ -63,9 +66,9 @@ type testEnv struct {
 	riders     []auth.Actor
 }
 
-// newTestEnv runs on the package's own flushed Redis logical database
-// (default 11; httpapi uses 13, worker 12, seed 15): leftover riders
-// would steal offers between runs. Tests here run sequentially.
+// newTestEnv runs in a throwaway PostgreSQL schema beside the package's own
+// flushed Redis db (default 11; httpapi 13, worker 12, seed 15): the reconciler
+// enqueues every riderless READY order it can see, so leftovers must not exist.
 func newTestEnv(t *testing.T, riderCount int) *testEnv {
 	t.Helper()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
@@ -84,7 +87,40 @@ func newTestEnv(t *testing.T, riderCount int) *testEnv {
 		}
 		db = parsed
 	}
-	pool, err := postgres.Open(context.Background(), databaseURL)
+	admin, err := postgres.Open(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("open schema admin pool: %v", err)
+	}
+	schema := "dispatchit_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.Exec(context.Background(), "CREATE SCHEMA "+schema); err != nil {
+		admin.Close()
+		t.Fatalf("create isolated schema %q: %v\n"+
+			"the role in TEST_DATABASE_URL needs CREATE privilege on its database",
+			schema, err)
+	}
+	// registered before the pool below, so the schema drops only after
+	// every connection that uses it has closed
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(),
+			"DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop isolated schema %q: %v", schema, err)
+		}
+		admin.Close()
+	})
+
+	// search_path on the URL binds every later connection to the schema,
+	// the way the worker and httpapi harnesses bind their own
+	schemaURL := databaseURL
+	separator := "?"
+	if strings.Contains(schemaURL, "?") {
+		separator = "&"
+	}
+	schemaURL += separator + "options=" + url.QueryEscape("-csearch_path="+schema)
+	if _, err := migrations.Apply(context.Background(), schemaURL); err != nil {
+		t.Fatalf("apply migrations into the isolated schema: %v", err)
+	}
+
+	pool, err := postgres.Open(context.Background(), schemaURL)
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
@@ -555,5 +591,65 @@ func TestListOffersShowsOnlyPendingUnexpired(t *testing.T) {
 	}
 	if got.ExpiresAt.Before(time.Now()) {
 		t.Fatalf("expires_at = %v is already past", got.ExpiresAt)
+	}
+}
+
+// TestMaxWaitSkipsStaleReadyOrders pins the DISPATCH_MAX_WAIT cutoff: a
+// READY order past it is neither redispatched nor offered, and cannot
+// crowd the fresh order out of the freed-slot fast path.
+func TestMaxWaitSkipsStaleReadyOrders(t *testing.T) {
+	env := newTestEnv(t, 1)
+	rider := env.riders[0]
+	env.pingRider(t, rider, 100)
+
+	stale := env.readyOrder(t, "maxwait-stale-"+uuid.NewString())
+	fresh := env.readyOrder(t, "maxwait-fresh-"+uuid.NewString())
+	// 11 minutes old: past the 10-minute cutoff of DefaultSettings
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE orders SET ready_at = now() - interval '11 minutes' WHERE id = $1`,
+		stale.ID); err != nil {
+		t.Fatalf("backdate the stale order: %v", err)
+	}
+
+	// the reconciler redispatches only the fresh sibling
+	if err := env.service.Reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	dispatched, _ := env.enqueuer.snapshot()
+	if len(dispatched) != 1 || dispatched[0] != fresh.ID.String() {
+		t.Fatalf("reconcile dispatched %v, want only the fresh order %s", dispatched, fresh.ID)
+	}
+
+	// the freed-slot fast path reaches the fresh order, not the older one
+	oldest, waiting, err := env.service.OldestWaiting(context.Background())
+	if err != nil || !waiting {
+		t.Fatalf("OldestWaiting = %v/%v, want a waiting order found", waiting, err)
+	}
+	if oldest != fresh.ID {
+		t.Fatalf("oldest waiting order = %s, want the fresh %s", oldest, fresh.ID)
+	}
+
+	// the fresh order is still offerable; the stale one never gets that far
+	if err := env.service.DispatchReady(context.Background(), fresh.ID.String()); err != nil {
+		t.Fatalf("dispatch the fresh order: %v", err)
+	}
+	freshOffers := env.offersForOrder(t, fresh.ID)
+	if len(freshOffers) != 1 || freshOffers[0].Status != "PENDING" {
+		t.Fatalf("fresh order offers = %+v, want one PENDING", freshOffers)
+	}
+
+	// the cutoff ends dispatch, never the order: stale stays READY
+	var status string
+	var assigned *uuid.UUID
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status, assigned_rider_id FROM orders WHERE id = $1`, stale.ID).
+		Scan(&status, &assigned); err != nil {
+		t.Fatalf("load the stale order: %v", err)
+	}
+	if status != "READY" || assigned != nil {
+		t.Fatalf("stale order = %s with rider %v, want READY and unridered", status, assigned)
+	}
+	if offers := env.offersForOrder(t, stale.ID); len(offers) != 0 {
+		t.Fatalf("offers for the stale order = %+v, want none", offers)
 	}
 }

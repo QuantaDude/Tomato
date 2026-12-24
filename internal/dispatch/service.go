@@ -35,6 +35,7 @@ type Settings struct {
 	OfferTTL     time.Duration
 	CooldownBase time.Duration
 	CooldownMax  time.Duration
+	MaxWait      time.Duration
 }
 
 // DefaultSettings matches the documented defaults, so tests and a
@@ -45,6 +46,7 @@ func DefaultSettings() Settings {
 		OfferTTL:     30 * time.Second,
 		CooldownBase: 2 * time.Minute,
 		CooldownMax:  10 * time.Minute,
+		MaxWait:      10 * time.Minute,
 	}
 }
 
@@ -64,8 +66,16 @@ type Service struct {
 }
 
 func NewService(db *pgxpool.Pool, redisClient *goredis.Client, settings Settings, enqueue Enqueuer, logger *slog.Logger) *Service {
-	if len(settings.Rings) == 0 {
-		settings = DefaultSettings()
+	if len(settings.Rings) == 0 || settings.MaxWait <= 0 {
+		// partial settings keep the documented defaults: a zero
+		// MaxWait would exclude every waiting order
+		defaults := DefaultSettings()
+		if len(settings.Rings) == 0 {
+			settings.Rings = defaults.Rings
+		}
+		if settings.MaxWait <= 0 {
+			settings.MaxWait = defaults.MaxWait
+		}
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -463,18 +473,22 @@ func (s *Service) ListOffers(ctx context.Context, riderID uuid.UUID) ([]Offer, e
 }
 
 // waitingSQL is the shared riderless-order predicate: the reconciler's
-// redispatch list and the delivery fast path ask the same question.
+// redispatch list and the delivery fast path ask the same question, with
+// MaxWait as the parameter: older READY orders are skipped, never cancelled.
 const waitingSQL = `
   WHERE status = 'READY' AND assigned_rider_id IS NULL
+    AND ready_at > now() - $1::interval
     AND NOT EXISTS (SELECT 1 FROM offers
                     WHERE order_id = orders.id AND status = 'PENDING')`
 
 // OldestWaiting returns the longest-waiting READY order with no rider
-// and no pending offer: the one a freed rider slot should reach first.
+// and no pending offer, inside the MaxWait cutoff: the one a freed
+// rider slot should reach first.
 func (s *Service) OldestWaiting(ctx context.Context) (uuid.UUID, bool, error) {
 	var id uuid.UUID
 	err := s.db.QueryRow(ctx,
-		`SELECT id FROM orders`+waitingSQL+` ORDER BY ready_at LIMIT 1`).Scan(&id)
+		`SELECT id FROM orders`+waitingSQL+` ORDER BY ready_at LIMIT 1`,
+		sqlSeconds(s.settings.MaxWait)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, false, nil
 	}
@@ -485,8 +499,8 @@ func (s *Service) OldestWaiting(ctx context.Context) (uuid.UUID, bool, error) {
 }
 
 // Reconcile is the 2-second safety net: expire overdue offers, then
-// re-dispatch READY orders with no rider and no pending offer. It runs
-// inside the worker; the enqueue's Unique window limits duplicates.
+// re-dispatch riderless READY orders inside the MaxWait cutoff. It
+// runs in the worker; the enqueue's Unique window limits duplicates.
 func (s *Service) Reconcile(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, `
 		SELECT id FROM offers
@@ -511,7 +525,8 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	rows, err = s.db.Query(ctx, `
 		SELECT id FROM orders`+waitingSQL+`
 		 ORDER BY ready_at
-		 LIMIT 500`)
+		 LIMIT 500`,
+		sqlSeconds(s.settings.MaxWait))
 	if err != nil {
 		return fmt.Errorf("find riderless ready orders: %w", err)
 	}

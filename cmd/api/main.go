@@ -96,6 +96,7 @@ func main() {
 		OfferTTL:     cfg.OfferTTL,
 		CooldownBase: cfg.IgnoreCooldownBase,
 		CooldownMax:  cfg.IgnoreCooldownMax,
+		MaxWait:      cfg.DispatchMaxWait,
 	}, enqueuer, logger)
 
 	api := httpapi.NewServer(httpapi.Dependencies{

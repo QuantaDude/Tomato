@@ -171,6 +171,7 @@ PUBLISH rider:<riderID> {lat,lng,ts}
 - **Fast path:** after the READY transaction commits, enqueue `dispatch:order`.
 - **Freed slot:** after a DELIVERED transition commits, the handler also enqueues a dispatch task for the oldest waiting READY order, so a freed rider slot reaches the queue immediately instead of at the next reconciler tick.
 - **Safety net:** a reconciler runs every 2 s. It finds READY orders with no rider and no pending offer (oldest first), and expires overdue offers. This covers a crash between commit and enqueue, a Redis restart, and "no rider was free".
+- **Max wait:** a READY order only stays eligible for dispatch while it is younger than `DISPATCH_MAX_WAIT` (default `10m`). The reconciler's redispatch list and the freed-slot query both carry the cutoff (`ready_at > now() - DISPATCH_MAX_WAIT`), so a stale order never sits at the front of the waiting queue and crowds out fresh ones. Orders past the cutoff stay READY — dispatch stops, the order is never auto-cancelled — and are left for an operator.
 
 Use `asynq.Unique(5*time.Second)` to limit duplicate jobs. Correctness does not depend on it.
 
@@ -371,6 +372,7 @@ Docker Compose for local use; in production, the two app containers (api and wor
 | `SURGE_RING_KM` | `8` |
 | `OFFER_TTL` | `30s` |
 | `IGNORE_COOLDOWN_BASE`, `IGNORE_COOLDOWN_MAX` | `2m`, `10m` |
+| `DISPATCH_MAX_WAIT` | `10m` — a READY order older than this is no longer dispatched or offered; it stays READY |
 | `IDLE_BAND_M`, `IDLE_CAP` | `0` (off), `10m` |
 | `LLM_API_KEY`, `LLM_MODEL` | optional |
 

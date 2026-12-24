@@ -26,6 +26,7 @@ type Config struct {
 	DispatchRingsKm      []float64
 	IgnoreCooldownBase   time.Duration
 	IgnoreCooldownMax    time.Duration
+	DispatchMaxWait      time.Duration
 	EvalEnabled          bool
 	RunWorker            bool
 	LogLevel             string
@@ -119,6 +120,10 @@ func Load() (Config, error) {
 	}
 	if cfg.IgnoreCooldownMax < cfg.IgnoreCooldownBase {
 		return Config{}, errors.New("IGNORE_COOLDOWN_MAX must not be below IGNORE_COOLDOWN_BASE")
+	}
+	cfg.DispatchMaxWait, err = parseDurationEnv("DISPATCH_MAX_WAIT", 10*time.Minute)
+	if err != nil {
+		return Config{}, err
 	}
 
 	if len(cfg.JWTSecret) < 32 {

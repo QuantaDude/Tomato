@@ -168,6 +168,7 @@ func newIntegrationEnv(t *testing.T, riderCount int) *integrationEnv {
 		OfferTTL:           testOfferTTL,
 		IgnoreCooldownBase: 2 * time.Minute,
 		IgnoreCooldownMax:  10 * time.Minute,
+		DispatchMaxWait:    10 * time.Minute,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
@@ -215,6 +216,7 @@ func newIntegrationEnv(t *testing.T, riderCount int) *integrationEnv {
 			OfferTTL:     cfg.OfferTTL,
 			CooldownBase: cfg.IgnoreCooldownBase,
 			CooldownMax:  cfg.IgnoreCooldownMax,
+			MaxWait:      cfg.DispatchMaxWait,
 		}, env.enqueue, logger),
 		Enqueue: env.enqueue,
 		Logger:  logger,
