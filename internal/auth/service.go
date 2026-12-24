@@ -240,10 +240,11 @@ func (s *Service) CreateActors(ctx context.Context, in ActorsInput) (ActorsResul
 			}
 			result.Restaurants = append(result.Restaurants, actor)
 		}
-		// customers are spread around near in ~100 m steps so they stay local
+		// customers spread over a ~1 km grid around near so ETAs stay local
 		for i := range in.Customers {
-			lat := in.Lat + 0.001*float64(i%100)
-			lng := in.Lng + 0.001*float64(i/100)
+			dLat, dLng := evalCustomerOffset(i)
+			lat := in.Lat + dLat
+			lng := in.Lng + dLng
 			actor, err := s.createActor(ctx, tx, RoleCustomer, 0, lat, lng)
 			if err != nil {
 				return err
@@ -256,6 +257,14 @@ func (s *Service) CreateActors(ctx context.Context, in ActorsInput) (ActorsResul
 		return ActorsResult{}, err
 	}
 	return result, nil
+}
+
+// evalCustomerOffset places the i-th eval customer on a 100 x 100 grid of
+// ~10 m steps centered on the anchor, so every customer stays within about
+// 1 km of near instead of the old 11 km drift.
+func evalCustomerOffset(i int) (dLat, dLng float64) {
+	const step = 0.00009 // ~10 m
+	return step * float64(i%100-49), step * float64(i/100-49)
 }
 
 func (s *Service) createActor(ctx context.Context, tx pgx.Tx, role Role, capacity int, lat, lng float64) (Actor, error) {

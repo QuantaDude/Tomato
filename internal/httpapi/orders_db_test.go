@@ -158,10 +158,15 @@ func TestCreateOrderPersistsEverything(t *testing.T) {
 	if string(order.Total) != "621.50" {
 		t.Fatalf("total = %q, want 621.50 (2*250.00 + 3*40.50)", order.Total)
 	}
-	// drop omitted: the customer's stored location (near 28.61, 77.20)
-	if order.DeliveryLat != 28.61+0.001*0 || order.DeliveryLng != 77.20 {
-		t.Fatalf("delivery = (%v, %v), want the customer's stored location",
-			order.DeliveryLat, order.DeliveryLng)
+	// drop omitted: the delivery point is the customer's stored location
+	var lat, lng float64
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT lat, lng FROM customers WHERE id = $1`, env.customer.ID).Scan(&lat, &lng); err != nil {
+		t.Fatalf("load customer location: %v", err)
+	}
+	if order.DeliveryLat != lat || order.DeliveryLng != lng {
+		t.Fatalf("delivery = (%v, %v), want the customer's stored location (%v, %v)",
+			order.DeliveryLat, order.DeliveryLng, lat, lng)
 	}
 	within := 14*time.Minute < time.Until(order.PromisedAt) && time.Until(order.PromisedAt) < 16*time.Minute
 	if !within {
