@@ -20,11 +20,8 @@ type RiderAt struct {
 const maxGeoCount = 1000
 
 // Nearest returns the riders within radiusKm, nearest first, at most
-// max. Riders silent past OnlineWindow are excluded even before the
-// sweeper runs. Stale riders must not crowd live ones out of the count:
-// when the geo scan hit its cap and filtering removed entries, the count
-// is doubled - up to maxGeoCount - until enough live riders are found or
-// the geo set is exhausted (section 7).
+// max, excluding anyone silent past OnlineWindow. When stale riders
+// crowd the count, it is doubled up to maxGeoCount (section 7).
 func Nearest(ctx context.Context, client *goredis.Client, lat, lng, radiusKm float64, max int) ([]RiderAt, error) {
 	if client == nil {
 		return nil, fmt.Errorf("nearest riders: no Redis client")

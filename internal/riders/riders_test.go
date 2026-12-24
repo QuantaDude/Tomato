@@ -161,10 +161,9 @@ func TestNearestOrdersAndExcludesSilentRiders(t *testing.T) {
 		t.Fatalf("Nearest(5 km) = %+v, want the 2 km rider last", got)
 	}
 
-	// the count is only the starting cap for the geo scan: stale riders
-	// no longer consume slots, because the scan doubles until a live
-	// rider fits - here the silent rider at 100 m cannot starve the one
-	// at 200 m out of a single-slot query
+	// the count is only the geo scan's starting cap: the scan doubles
+	// until a live rider fits, so the silent rider at 100 m cannot
+	// starve the one at 200 m out of a single-slot query
 	got, err = Nearest(ctx, client, anchorLat, anchorLng, 5, 1)
 	if err != nil {
 		t.Fatalf("Nearest(count 1) error = %v", err)
