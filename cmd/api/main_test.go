@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
-
+	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,4 +109,36 @@ func firstSetEnv(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// A worker that fails at startup - while the context is still live -
+// must exit the process non-zero instead of serving a half-running
+// deployment.
+func TestAwaitExitFailsOnWorkerStartupError(t *testing.T) {
+	serverErr := make(chan error, 1)
+	workerDone := make(chan error, 1)
+	workerDone <- fmt.Errorf("connect sweeper Redis: ping Redis: connection refused")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	if code := awaitExit(&http.Server{}, serverErr, workerDone, ctx, logger); code != 1 {
+		t.Fatalf("awaitExit = %d, want 1 on a worker startup failure", code)
+	}
+}
+
+// A worker that returns because the signal cancelled the context is the
+// normal shutdown, not a failure: exit 0 either way the select breaks
+// the tie between the two ready cases.
+func TestAwaitExitWorkerStopsWithTheSignal(t *testing.T) {
+	serverErr := make(chan error, 1)
+	workerDone := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	workerDone <- nil
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	if code := awaitExit(&http.Server{}, serverErr, workerDone, ctx, logger); code != 0 {
+		t.Fatalf("awaitExit = %d, want 0 when the worker stops with the signal", code)
+	}
 }

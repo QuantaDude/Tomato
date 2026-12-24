@@ -120,26 +120,52 @@ func main() {
 		serverErr <- server.ListenAndServe()
 	}()
 
+	if code := awaitExit(server, serverErr, workerDone, ctx, logger); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// awaitExit waits for the HTTP server, the signal or the in-process
+// worker, then drains whatever else is running. A worker error while
+// the context is live fails the process; the signal path is code 0.
+func awaitExit(server *http.Server, serverErr <-chan error, workerDone <-chan error, ctx context.Context, logger *slog.Logger) int {
 	select {
 	case err := <-serverErr:
 		if !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("HTTP server failed", "error", err)
-			os.Exit(1)
+			return 1
 		}
+	case err := <-workerDone:
+		// a nil workerDone (RUN_WORKER off) never fires; received
+		// means it cannot fire again, so the wait below must skip it
+		workerDone = nil
+		if ctx.Err() == nil {
+			logger.Error("in-process worker failed", "error", err)
+			return 1
+		}
+		// the signal stopped the worker: run the normal shutdown
+		drainServer(server, logger)
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			logger.Error("HTTP server shutdown failed", "error", err)
-		}
+		drainServer(server, logger)
 	}
 	if workerDone != nil {
 		// shutdown waits for the in-process worker: a worker failure
 		// must fail the process, not leave a half-running service
 		if err := <-workerDone; err != nil {
 			logger.Error("in-process worker failed", "error", err)
-			os.Exit(1)
+			return 1
 		}
+	}
+	return 0
+}
+
+// drainServer stops taking requests and waits up to 10 s for the
+// in-flight ones: the shutdown shared by the signal and worker paths.
+func drainServer(server *http.Server, logger *slog.Logger) {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown failed", "error", err)
 	}
 }
 
