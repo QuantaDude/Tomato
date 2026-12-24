@@ -43,7 +43,7 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 | `idempotency.http` | replay (200), conflicts on items/restaurant/drop (422), key scoping per customer, price normalization |
 | `authorization.http` | role matrix on create/read/transition, unauthenticated calls |
 | `rider-location.http` | ping guards (401/403), ingestion (204), validation failures |
-| `dispatch.http` | PENDING (Step 4): guards work, offers answer 501 |
+| `dispatch.http` | offer guards (401/403), live offer list (200, required keys), accepting a nonexistent offer (404), malformed offer id (400) |
 | `payments.http` | PENDING (Step 6): the webhook answers 501 |
 | `tracking.http` | PENDING (Step 5): SSE, with a curl example for later |
 
@@ -72,3 +72,14 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
   request only proves the route exists and answers 501.
 - SSE tracking is a streaming connection, not request/response; the file
   contains a `curl -N` example to use once Step 5 lands.
+
+## CI
+
+GitHub Actions runs this whole suite on every push and pull request
+(`scripts/ci-httpyac.sh` in the `httpyac` job): services, migrations,
+the development seed, then every file here. The CI API runs without
+`RUN_WORKER`, so no dispatch happens mid-suite and the files stay
+order-independent; a separate `production` job boots the API with
+`APP_ENV=production` and `RUN_WORKER=true` instead — the seed's guards
+refuse outside development, which is why that job does not run this
+suite.
