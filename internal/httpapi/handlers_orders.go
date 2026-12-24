@@ -53,13 +53,14 @@ func (s *Server) createOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := r.Header.Get("Idempotency-Key")
+	// trim first: a whitespace-only key is an absent key, not an empty
+	// string to store
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if key == "" {
 		writeError(w, r, http.StatusBadRequest, "missing_idempotency_key",
 			"the Idempotency-Key header is required", nil)
 		return
 	}
-	key = strings.TrimSpace(key)
 	if len(key) > maxKeyLen {
 		writeError(w, r, http.StatusBadRequest, "validation_failed",
 			"the Idempotency-Key header is too long",
