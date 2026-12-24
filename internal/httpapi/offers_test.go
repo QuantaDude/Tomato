@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -230,5 +231,79 @@ func TestOfferRoutesOverHTTP(t *testing.T) {
 	recorder = env.call(t, http.MethodGet, riderPath+"/offers", env.rider.Token)
 	if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), lateOffer.String()) {
 		t.Fatalf("expired offer still listed: status %d (%s)", recorder.Code, recorder.Body.String())
+	}
+}
+
+// recordingEnqueuer pins the READY fast path: the dispatch task is
+// enqueued once the transition committed, and only for READY.
+type recordingEnqueuer struct {
+	mu         sync.Mutex
+	dispatched []string
+}
+
+func (r *recordingEnqueuer) EnqueueDispatch(_ context.Context, orderID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dispatched = append(r.dispatched, orderID)
+	return nil
+}
+
+func (r *recordingEnqueuer) EnqueueOfferExpiry(context.Context, string, time.Duration) error {
+	return nil
+}
+
+func (r *recordingEnqueuer) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.dispatched...)
+}
+
+// TestReadyTransitionEnqueuesDispatch walks one order to READY over
+// HTTP and asserts the dispatch task went out exactly once (decision
+// 42: from the handler, after the commit, never from the service).
+func TestReadyTransitionEnqueuesDispatch(t *testing.T) {
+	env := newOfferEnv(t)
+	enqueuer := &recordingEnqueuer{}
+	server := NewServer(Dependencies{
+		DB:        env.pool,
+		Redis:     env.redis,
+		JWTSecret: []byte(unitTestSecret),
+		Defaults:  auth.Defaults{Lat: 28.6139, Lng: 77.209, RiderCapacity: 2},
+		Enqueue:   enqueuer,
+	})
+
+	order, created, err := env.orderService.Create(context.Background(),
+		"ready-enqueue-"+uuid.NewString(), orders.CreateInput{
+			CustomerID:   env.customer.ID,
+			RestaurantID: env.restaurant.ID,
+			Items:        []orders.Item{{Name: "Biryani", Qty: 1, Price: json.Number("250.00")}},
+			Drop:         &orders.Drop{Lat: 28.615, Lng: 77.205},
+		})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID); err != nil {
+		t.Fatalf("pay order: %v", err)
+	}
+
+	move := func(to string) {
+		t.Helper()
+		recorder := doJSON(t, server, http.MethodPost,
+			"/api/orders/"+order.ID.String()+"/status",
+			env.restaurant.Token, `{"status":"`+to+`"}`)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("move to %s: status = %d (%s)", to, recorder.Code, recorder.Body.String())
+		}
+	}
+	move("ACCEPTED")
+	if got := enqueuer.snapshot(); len(got) != 0 {
+		t.Fatalf("ACCEPTED enqueued dispatch for %v, want nothing yet", got)
+	}
+	move("READY")
+
+	dispatched := enqueuer.snapshot()
+	if len(dispatched) != 1 || dispatched[0] != order.ID.String() {
+		t.Fatalf("READY enqueued %v, want exactly [%s]", dispatched, order.ID)
 	}
 }
