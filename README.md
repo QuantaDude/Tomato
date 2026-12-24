@@ -96,7 +96,11 @@ marked paid directly (the payment webhook is Step 6) and the assigned READY
 order is assigned directly (dispatch is Step 4). Redis receives the
 `riders:geo` GEO entries and `riders:seen` freshness scores for the six
 online riders, following the ARCHITECTURE section 6 key scheme; nothing
-reads them until rider ingestion and dispatch are implemented.
+reads them until rider ingestion and dispatch are implemented. The seeded
+seen scores are 10 to 50 seconds old, so the fleet ages out of the 60 s
+freshness window within a minute: run `make ping-riders` alongside dispatch
+testing to refresh the six online riders every 5 seconds (the simulator can
+call `seed.PingRiders` directly).
 
 ### Restoring the seed scenarios
 

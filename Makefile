@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker seed-dev reset-seed-dev test race vet fmt verify tidy migrate-up migrate-down
+.PHONY: up down logs api worker seed-dev reset-seed-dev ping-riders test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -26,6 +26,12 @@ seed-dev:
 reset-seed-dev:
 	@set -a; [ -f .env ] && . ./.env; set +a; \
 	SEED_DEVELOPMENT=true go run ./cmd/seed --reset
+
+# Keeps the seeded riders' Redis presence fresh (every 5 s) so dispatch
+# testing sees a live fleet; the same opt-in guards as the seed apply.
+ping-riders:
+	@set -a; [ -f .env ] && . ./.env; set +a; \
+	SEED_DEVELOPMENT=true go run ./cmd/ping-riders
 
 test:
 	go test ./...
