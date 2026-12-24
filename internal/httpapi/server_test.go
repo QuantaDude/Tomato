@@ -207,7 +207,9 @@ func TestRiderRoutesSelfGuard(t *testing.T) {
 		path  string
 		want  int
 	}{
-		{"own id", issueUnitToken(t, self, auth.RoleRider), "/api/riders/" + self + "/offers", http.StatusNotImplemented},
+		// no database behind the unit server: the guards pass, the
+		// handler itself answers the misconfiguration 500
+		{"own id", issueUnitToken(t, self, auth.RoleRider), "/api/riders/" + self + "/offers", http.StatusInternalServerError},
 		{"foreign id", issueUnitToken(t, self, auth.RoleRider), "/api/riders/" + other + "/offers", http.StatusForbidden},
 		{"not a uuid", issueUnitToken(t, self, auth.RoleRider), "/api/riders/not-a-uuid/offers", http.StatusBadRequest},
 		{"wrong role", issueUnitToken(t, self, auth.RoleCustomer), "/api/riders/" + self + "/offers", http.StatusForbidden},

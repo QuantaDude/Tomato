@@ -259,6 +259,9 @@ func (s *Server) changeOrderStatus(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("transition order", "error", err, "order_id", orderID)
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "status change failed", nil)
 	default:
+		// the dispatch task goes out only after the READY transaction
+		// committed; a lost enqueue is the reconciler's job to cover
+		s.enqueueDispatch(r.Context(), order)
 		writeJSON(w, http.StatusOK, order)
 	}
 }

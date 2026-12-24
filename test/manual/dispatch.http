@@ -1,8 +1,7 @@
-# PENDING (Step 4): offer listing and acceptance answer 501 not_implemented.
-# Dispatch needs the Asynq pipeline: enqueue on READY, eligibility filtering
-# on riders:seen, offer creation with capacity reservation, expiry and
-# cooldown handling (ARCHITECTURE section 7). The rider self-guards in front
-# of the routes work today and are exercised below.
+# Dispatch offers (Step 4): the offer routes are live. The rider
+# self-guards in front of the routes are exercised below; the full
+# offering flow (enqueue on READY, ring search, expiry cooldown) needs
+# the worker, so it is covered by the Go integration and race tests.
 
 ### Login as the seeded rider 1
 # expect: 200
@@ -56,20 +55,48 @@ Authorization: Bearer {{riderToken}}
   client.test("status is 403", () => client.assert(response.status === 403));
 %}
 
-### Offer list by the rider themselves: the endpoint is pending
-# expect: 501 not_implemented
+### Offer list by the rider themselves
+# expect: 200, an offers array (empty until the worker offers something)
 GET {{baseUrl}}/api/riders/{{rider1Id}}/offers
 Authorization: Bearer {{riderToken}}
 
 > {%
-  client.test("status is 501", () => client.assert(response.status === 501));
+  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("body has an offers array", () => client.assert(Array.isArray(response.body.offers)));
+  for (const offer of response.body.offers || []) {
+    client.test("offer carries the required keys", () => {
+      client.assert(offer.offer_id);
+      client.assert(offer.order_id);
+      client.assert(offer.expires_at);
+      client.assert(offer.pickup && typeof offer.pickup.lat === "number");
+      client.assert(offer.drop && typeof offer.drop.lat === "number");
+      client.assert(typeof offer.distance_m === "number");
+    });
+  }
 %}
 
-### Offer acceptance: the endpoint is pending
-# expect: 501 not_implemented (guards run first: 401/403 apply as above)
+### Offer acceptance of a nonexistent offer
+# expect: 404 not_found
 POST {{baseUrl}}/api/riders/{{rider1Id}}/offers/123e4567-e89b-12d3-a456-426614174000/accept
 Authorization: Bearer {{riderToken}}
 
 > {%
-  client.test("status is 501", () => client.assert(response.status === 501));
+  client.test("status is 404", () => client.assert(response.status === 404));
+%}
+
+### Offer acceptance with a malformed offer id
+# expect: 400 validation_failed
+POST {{baseUrl}}/api/riders/{{rider1Id}}/offers/not-a-uuid/accept
+Authorization: Bearer {{riderToken}}
+
+> {%
+  client.test("status is 400", () => client.assert(response.status === 400));
+%}
+
+### Offer acceptance without a token
+# expect: 401 unauthenticated
+POST {{baseUrl}}/api/riders/{{rider1Id}}/offers/123e4567-e89b-12d3-a456-426614174000/accept
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
 %}

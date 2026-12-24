@@ -91,9 +91,10 @@ func TestEvalActorsTokensAuthenticateEndToEnd(t *testing.T) {
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("foreign :id: status = %d, want %d", recorder.Code, http.StatusForbidden)
 	}
+	// own offers now answer with the live list (empty for a fresh actor)
 	recorder = doJSON(t, server, http.MethodGet, "/api/riders/"+actors.Riders[0].ID+"/offers", actors.Riders[0].Token, "")
-	if recorder.Code != http.StatusNotImplemented {
-		t.Fatalf("own :id: status = %d, want %d", recorder.Code, http.StatusNotImplemented)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("own :id: status = %d, want %d", recorder.Code, http.StatusOK)
 	}
 }
 

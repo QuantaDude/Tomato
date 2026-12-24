@@ -219,8 +219,9 @@ paths:
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
-      description: PENDING (Step 5) — currently answers 501 not_implemented;
-        the guards (rider role, self id) are already enforced.
+      description: >
+        The rider's live offers only — pending and unexpired, earliest
+        deadline first. Accepting happens on the accept route.
       parameters:
         - $ref: '#/components/parameters/RiderID'
       responses:
@@ -236,19 +237,36 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [offer_id, order_id]
+                      required: [offer_id, order_id, expires_at, pickup, drop, distance_m]
                       properties:
                         offer_id: { type: string, format: uuid }
                         order_id: { type: string, format: uuid }
+                        expires_at: { type: string, format: date-time }
+                        pickup:
+                          type: object
+                          required: [lat, lng]
+                          properties:
+                            lat: { type: number }
+                            lng: { type: number }
+                        drop:
+                          type: object
+                          required: [lat, lng]
+                          properties:
+                            lat: { type: number }
+                            lng: { type: number }
+                        distance_m:
+                          description: Straight-line metres from the rider's
+                            last ping to the pickup.
+                          type: number
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a dispatch offer
-      description: PENDING (Step 5) — currently answers 501 not_implemented;
-        the guards (rider role, self id) are already enforced.
+      description: >
+        Assigns the order to the accepting rider inside the 30-second
+        window. Repeating a successful accept answers 200 again.
       parameters:
         - $ref: '#/components/parameters/RiderID'
         - name: offerId
@@ -256,13 +274,14 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        '200': { description: Offer accepted }
+        '200':
+          description: Offer accepted; the body is the assigned order
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: Offer expired or capacity unavailable }
-        '410': { description: Offer already expired }
-        '501': { $ref: '#/components/responses/NotImplemented' }
+        '404': { description: No such offer for this rider }
+        '409': { description: The order can no longer be assigned }
+        '410': { description: The offer expired }
   /api/payments/webhook:
     post:
       security: []

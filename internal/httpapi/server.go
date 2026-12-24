@@ -13,6 +13,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
 )
 
@@ -25,22 +26,37 @@ type Dependencies struct {
 	EvalEnabled bool
 	JWTSecret   []byte
 	Defaults    auth.Defaults
-	Logger      *slog.Logger
+	// Dispatch offers, expires and lists offers; nil builds a default
+	// service over DB and Redis (enqueuer-less, the reconciler's shape).
+	Dispatch *dispatch.Service
+	// Enqueue sends the dispatch task after a READY commit; nil skips
+	// the fast path, which tests without a worker use.
+	Enqueue dispatch.Enqueuer
+	Logger  *slog.Logger
 }
 
 type Server struct {
 	deps         Dependencies
 	authService  *auth.Service
 	orderService *orders.Service
+	dispatch     *dispatch.Service
+	enqueue      dispatch.Enqueuer
 	log          *slog.Logger
 	router       chi.Router
 }
 
 func NewServer(deps Dependencies) *Server {
+	dispatchService := deps.Dispatch
+	if dispatchService == nil && deps.DB != nil {
+		dispatchService = dispatch.NewService(deps.DB, deps.Redis,
+			dispatch.DefaultSettings(), nil, nil)
+	}
 	server := &Server{
 		deps:         deps,
 		authService:  auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
 		orderService: orders.NewService(deps.DB),
+		dispatch:     dispatchService,
+		enqueue:      deps.Enqueue,
 		log:          deps.Logger,
 	}
 	if server.log == nil {
@@ -75,9 +91,9 @@ func NewServer(deps Dependencies) *Server {
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
 				Post("/riders/{id}/location", server.riderLocation)
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
-				Get("/riders/{id}/offers", server.notImplemented("list rider offers"))
+				Get("/riders/{id}/offers", server.listRiderOffers)
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
-				Post("/riders/{id}/offers/{offerId}/accept", server.notImplemented("accept rider offer"))
+				Post("/riders/{id}/offers/{offerId}/accept", server.acceptRiderOffer)
 
 			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.notImplemented("answer support question"))
 		})
