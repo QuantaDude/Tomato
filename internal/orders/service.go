@@ -239,12 +239,17 @@ func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Ord
 			return fmt.Errorf("lock order: %w", err)
 		}
 
+		// ownership before edge legality: a foreign actor gets the bare 403
+		// and never a 409 whose message reveals the order's current status
+		if !ownsOrder(&order, in.Role, in.ActorID) {
+			return ErrForbidden
+		}
 		roles, err := AllowedRoles(order.Status, in.To)
 		var illegal *ErrIllegalTransition
 		if errors.As(err, &illegal) {
 			return illegal
 		}
-		if !roleIn(roles, in.Role) || !ownsOrder(&order, in.Role, in.ActorID) {
+		if !roleIn(roles, in.Role) {
 			return ErrForbidden
 		}
 		if order.Status == StatusPlaced && in.To == StatusAccepted &&
