@@ -27,9 +27,16 @@ tracking and support on top.
 ```sh
 cp .env.example .env
 make up            # postgres, redis, api, worker
-sh scripts/migrate.sh up
 curl localhost:8080/healthz
 ```
+
+`make up` is enough: the API applies the embedded `migrations/*.up.sql` at
+startup under a PostgreSQL advisory lock — a deployment with a fresh volume
+brings its own schema up (and then seeds the admin) instead of crash-looping
+on a missing `users` table. `sh scripts/migrate.sh up` still works for local
+development and shares the same `schema_migrations` bookkeeping, so the two
+paths can run in either order. The worker does not touch the database at
+boot, so it relies on nothing being migrated first.
 
 `make verify` runs gofmt, vet, build, `go test -race` and
 `scripts/check-comments.sh`. Set `TEST_DATABASE_URL` to also run the

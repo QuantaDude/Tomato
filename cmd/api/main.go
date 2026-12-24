@@ -15,6 +15,7 @@ import (
 	"github.com/quantadude/tomato/internal/httpapi"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
+	"github.com/quantadude/tomato/migrations"
 )
 
 func main() {
@@ -36,7 +37,9 @@ func main() {
 	}
 	logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
-	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
+	// migrations and the admin seed can contend with a second replica booting
+	// at the same time, so give the startup phase room to wait
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelStartup()
 
 	db, err := postgres.Open(startupCtx, cfg.DatabaseURL)
@@ -45,6 +48,18 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	// a fresh deployment brings its own schema up: the embedded
+	// migrations/*.up.sql run under the migration advisory lock, with the
+	// same schema_migrations bookkeeping as scripts/migrate.sh
+	applied, err := migrations.Apply(startupCtx, cfg.DatabaseURL)
+	if err != nil {
+		logger.Error("apply database migrations", "error", err)
+		os.Exit(1)
+	}
+	if applied > 0 {
+		logger.Info("database migrations applied", "count", applied)
+	}
 
 	if err := auth.EnsureAdmin(startupCtx, db, cfg.AdminEmail, cfg.AdminPassword); err != nil {
 		logger.Error("seed admin account", "error", err)
