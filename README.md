@@ -93,7 +93,9 @@ duplicates. A rerun never rewinds, though: an order that manual play already
 progressed stays where it is, and records the seed does not own are never
 touched. Two limitations until their milestones land: order scenarios are
 marked paid directly (the payment webhook is Step 6) and the assigned READY
-order is assigned directly (dispatch is Step 4). Redis receives the
+order is assigned directly (dispatch is Step 4) — though each assigned
+scenario also carries its ACCEPTED offer row, so dispatch and ops code see
+the consistent shape. Redis receives the
 `riders:geo` GEO entries and `riders:seen` freshness scores for the six
 online riders, following the ARCHITECTURE section 6 key scheme; nothing
 reads them until rider ingestion and dispatch are implemented. The seeded

@@ -373,6 +373,19 @@ func advance(ctx context.Context, pool *pgxpool.Pool, service *orders.Service, s
 			return fmt.Errorf("assign %s: %w", sc.key, err)
 		}
 	}
+	if sc.assignRider != uuid.Nil {
+		// an assigned order carries its ACCEPTED offer row, the shape
+		// dispatch and ops code will expect; the WHERE keeps reruns and
+		// backfills idempotent
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO offers (order_id, rider_id, status, expires_at, responded_at)
+			SELECT $1, $2, 'ACCEPTED', now() + interval '1 hour', now()
+			 WHERE EXISTS (SELECT 1 FROM orders WHERE id = $1 AND assigned_rider_id = $2)
+			   AND NOT EXISTS (SELECT 1 FROM offers WHERE order_id = $1 AND status = 'ACCEPTED')`,
+			order.ID, sc.assignRider); err != nil {
+			return fmt.Errorf("offer %s: %w", sc.key, err)
+		}
+	}
 	if sc.pickedUp && order.Status == orders.StatusReady {
 		if _, err := service.Transition(ctx, orders.TransitionInput{
 			OrderID: order.ID, ActorID: sc.assignRider, Role: auth.RoleRider, To: orders.StatusPickedUp,

@@ -77,8 +77,9 @@ func TestSeedIsIdempotent(t *testing.T) {
 }
 
 // assertSeededState checks the seed's full documented contract: rows, the
-// six scenarios, exactly one created event per order, rider counters and
-// capacity, no seed-owned offers or payment events, correct Redis presence.
+// six scenarios, one created event per order, rider counters and capacity,
+// an ACCEPTED offer per assigned order, no seed-owned payment events, and
+// correct Redis presence.
 func assertSeededState(t *testing.T, pool *pgxpool.Pool, client *goredis.Client) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,22 +187,56 @@ func assertSeededState(t *testing.T, pool *pgxpool.Pool, client *goredis.Client)
 		}
 	}
 
-	// the seed owns no offer or payment event; a reset must leave none behind
-	for _, tc := range []struct {
-		name  string
-		query string
-	}{
-		{"payment events", `SELECT count(*) FROM payment_events WHERE order_id IN
-		   (SELECT id FROM orders WHERE idempotency_key LIKE 'dev-seed-%')`},
-		{"offers", `SELECT count(*) FROM offers WHERE order_id IN
-		   (SELECT id FROM orders WHERE idempotency_key LIKE 'dev-seed-%')`},
-	} {
-		var count int
-		if err := pool.QueryRow(ctx, tc.query).Scan(&count); err != nil {
-			t.Fatalf("count %s: %v", tc.name, err)
+	// the seed owns no payment event; a reset must leave none behind
+	var payments int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM payment_events WHERE order_id IN
+	   (SELECT id FROM orders WHERE idempotency_key LIKE 'dev-seed-%')`).Scan(&payments); err != nil {
+		t.Fatalf("count payment events: %v", err)
+	}
+	if payments != 0 {
+		t.Fatalf("payment events for seeded orders = %d, want 0", payments)
+	}
+
+	// every assigned seed order carries exactly its ACCEPTED offer row
+	offerRows, err := pool.Query(ctx, `
+		SELECT o.idempotency_key, f.rider_id::text, f.status, f.responded_at IS NOT NULL
+		FROM offers f JOIN orders o ON o.id = f.order_id
+		WHERE o.idempotency_key LIKE 'dev-seed-%'`)
+	if err != nil {
+		t.Fatalf("query seed offers: %v", err)
+	}
+	defer offerRows.Close()
+	type offerRow struct {
+		rider, status string
+		responded     bool
+	}
+	offers := map[string]offerRow{}
+	for offerRows.Next() {
+		var key, rider, status string
+		var responded bool
+		if err := offerRows.Scan(&key, &rider, &status, &responded); err != nil {
+			t.Fatalf("scan seed offer: %v", err)
 		}
-		if count != 0 {
-			t.Fatalf("%s for seeded orders = %d, want 0", tc.name, count)
+		offers[key] = offerRow{rider, status, responded}
+	}
+	if err := offerRows.Err(); err != nil {
+		t.Fatalf("iterate seed offers: %v", err)
+	}
+	wantOffers := map[string]string{
+		"dev-seed-ready-assigned": riders[4].id.String(),
+		"dev-seed-delivered":      riders[5].id.String(),
+	}
+	if len(offers) != len(wantOffers) {
+		t.Fatalf("seed offers = %d, want %d (%v)", len(offers), len(wantOffers), offers)
+	}
+	for key, rider := range wantOffers {
+		offer, ok := offers[key]
+		if !ok {
+			t.Fatalf("order %s has no offer row", key)
+		}
+		if offer.rider != rider || offer.status != "ACCEPTED" || !offer.responded {
+			t.Fatalf("offer for %s = %+v, want rider %s ACCEPTED and responded",
+				key, offer, rider)
 		}
 	}
 
