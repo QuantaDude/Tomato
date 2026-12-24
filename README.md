@@ -105,7 +105,9 @@ reads them until rider ingestion and dispatch are implemented. The seeded
 seen scores are 10 to 50 seconds old, so the fleet ages out of the 60 s
 freshness window within a minute: run `make ping-riders` alongside dispatch
 testing to refresh the six online riders every 5 seconds (the simulator can
-call `seed.PingRiders` directly).
+call `seed.PingRiders` directly). It demands the same opt-in and `APP_ENV`
+guards as the seed and refuses a non-local `REDIS_ADDR`, the way the seed
+refuses a non-local database.
 
 ### Restoring the seed scenarios
 

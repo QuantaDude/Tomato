@@ -5,9 +5,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -46,6 +49,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// guard 3: the Redis host must be local — the dev passwords are
+	// published, so the pings may never reach a remote server
+	if err := checkRedisHost(cfg.RedisAddr); err != nil {
+		logger.Error("refusing to ping: " + err.Error())
+		os.Exit(1)
+	}
+
 	client, err := redisplatform.Open(context.Background(), cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
 	if err != nil {
 		logger.Error("connect Redis", "error", err)
@@ -73,4 +83,45 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+// checkRedisHost refuses a REDIS_ADDR pointing anywhere but a local Redis,
+// mirroring the seed's database guard: the dev passwords are published, so
+// the pings must stay on a local instance.
+func checkRedisHost(addr string) error {
+	host := hostOnly(addr)
+	if !allowedRedisHost(host) {
+		return fmt.Errorf("REDIS_ADDR targets host %q; only localhost, a"+
+			" loopback address, a Unix socket or the compose service name"+
+			" (redis) are allowed", host)
+	}
+	return nil
+}
+
+// hostOnly splits the host off a host:port address; anything without a
+// port (a socket path or bare hostname) is the host itself.
+func hostOnly(addr string) string {
+	if strings.HasPrefix(addr, "/") {
+		return addr // a Unix socket path
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
+// allowedRedisHost accepts local targets only: localhost, loopback IPs,
+// Unix socket paths, an empty host, and the compose redis service.
+func allowedRedisHost(host string) bool {
+	switch host {
+	case "", "localhost", "redis":
+		return true
+	}
+	if strings.HasPrefix(host, "/") {
+		return true // a Unix socket path
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
