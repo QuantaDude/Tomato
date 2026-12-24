@@ -19,13 +19,15 @@ import (
 	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/platform/postgres"
+	riderstore "github.com/quantadude/tomato/internal/riders"
 )
 
 // Redis keys follow ARCHITECTURE section 6: the GEO index and the freshness
-// sorted set that dispatch will filter on.
+// sorted set that dispatch filters on. The riders package owns the
+// spellings; the seed only re-uses them.
 const (
-	ridersGeoKey  = "riders:geo"
-	ridersSeenKey = "riders:seen"
+	ridersGeoKey  = riderstore.GeoKey
+	ridersSeenKey = riderstore.SeenKey
 )
 
 // Development passwords are documented in README.md and test/manual/README.md
