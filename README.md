@@ -35,8 +35,9 @@ startup under a PostgreSQL advisory lock — a deployment with a fresh volume
 brings its own schema up (and then seeds the admin) instead of crash-looping
 on a missing `users` table. `sh scripts/migrate.sh up` still works for local
 development and shares the same `schema_migrations` bookkeeping, so the two
-paths can run in either order. The worker does not touch the database at
-boot, so it relies on nothing being migrated first.
+paths can run in either order. The worker applies the same embedded
+migrations at boot under the same advisory lock, so either binary may start
+first against a fresh volume.
 
 The example values are local-only: outside `APP_ENV=development` or `test`
 the API refuses to start with the published `.env.example` JWT secret or the

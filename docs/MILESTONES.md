@@ -19,8 +19,8 @@ Config, pgx pool and `withTx`, Redis client, error format and validation, regist
 **Done when:** a rider silent for 60 s is excluded from nearest queries even before the sweeper runs; the sweeper cannot remove a rider who just pinged.
 
 ## Step 4: Dispatch (the largest step, and what the walkthrough asks about)
-Asynq worker, reconciler, offering, `GET /api/riders/:id/offers`, accept, expiry, ignore cooldown, slot release, `DelayedTaskCheckInterval` of one second.
-**Done when:** the race tests in `ARCHITECTURE.md` section 13 pass under `-race`; a late accept returns 410; no order ever has two accepted offers and no rider exceeds capacity.
+Asynq worker, reconciler, offering, `GET /api/riders/:id/offers`, accept, expiry, ignore cooldown, slot release, cancellation (releases the assigned rider and any pending offer in the same transaction, adds no ignore penalty), the `idle_since` clock (moves only when the last live slot is freed; expiry never touches it), `REFUND_REQUIRED` for payments that arrive after cancellation, and `DelayedTaskCheckInterval` of one second.
+**Done when:** the race tests in `ARCHITECTURE.md` section 13 pass under `-race`; a late accept returns 410; no order ever has two accepted offers and no rider exceeds capacity; cancelling an order frees the rider and adds no penalty; `idle_since` moves only when the last live slot is freed; a payment for a cancelled order records `REFUND_REQUIRED`.
 
 ## Step 5: Tracking and ETA
 SSE gateway, hub, snapshot then events, heartbeat, ETA, auth on the stream, no timeout middleware on that route.
