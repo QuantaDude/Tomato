@@ -7,6 +7,10 @@ set -euo pipefail
 : "${DATABASE_URL:?DATABASE_URL must point at the CI Postgres}"
 : "${REDIS_ADDR:?REDIS_ADDR must point at the CI Redis}"
 
+# pinned exactly: httpyac@6 would fetch whatever the latest 6.x is on
+# each run, so the suite would not be reproducible
+HTTPYAC_VERSION=6.16.7
+
 # the seed and the API both load the full config, so the job needs the
 # same secrets the test job uses unless the caller set its own
 export JWT_SECRET=${JWT_SECRET:-ci-secret-that-is-long-enough-for-hmac-keys}
@@ -38,7 +42,7 @@ done
 curl -fsS http://127.0.0.1:8080/healthz >/dev/null
 
 echo "== running the manual HTTPyac suite"
-npx --yes httpyac@6 send 'test/manual/*.http' -e dev -a
+npx --yes "httpyac@${HTTPYAC_VERSION}" send 'test/manual/*.http' -e dev -a
 
 kill "$API_PID"
 wait "$API_PID" 2>/dev/null || true
