@@ -5,13 +5,14 @@
 # (ARCHITECTURE section 9). Until then there is no way to pay an order over
 # HTTP; the development seed marks its scenarios paid directly.
 #
-# The signing below is already the real thing and verified: the carrier
-# request's script computes X-Signature as t=<unix seconds>,v=<hex HMAC of
-# "<t>.<body>" over exactly the bytes the webhook request sends (the same
-# JSON string is interpolated as the body), using the documented sandbox
-# webhook secret. When Step 6 lands, order-lifecycle.http can copy these two
-# requests to pay its own orders and stop consuming the one-shot seeded
-# scenarios.
+# The signing below is the brief's format exactly: the body is
+# {"id","type":"payment.succeeded","data":{"order_id","amount"}} and the
+# header is X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret,
+# "<t>.<raw body>")>, computed over exactly the bytes the webhook request
+# sends (the same JSON string is interpolated as the body), with the
+# documented sandbox webhook secret. When Step 6 lands, order-lifecycle.http
+# can copy these two requests to pay its own orders and stop consuming the
+# one-shot seeded scenarios.
 
 ### Sign the webhook payload (healthz is the script's carrier request)
 # expect: 200
@@ -21,17 +22,19 @@ GET {{baseUrl}}/healthz
   const crypto = require('crypto');
   const webhookSecret = 'whsec_aiopen_r2_test';
   const body = JSON.stringify({
-    event_id: '00000000-0000-4000-8000-0000000000f1',
-    order_id: '00000000-0000-4000-8000-000000000000',
-    amount: 250.00,
-    status: 'SUCCEEDED',
+    id: '00000000-0000-4000-8000-0000000000f1',
+    type: 'payment.succeeded',
+    data: {
+      order_id: '00000000-0000-4000-8000-000000000000',
+      amount: 250.00,
+    },
   });
   const t = Math.floor(Date.now() / 1000);
   const digest = crypto.createHmac('sha256', webhookSecret)
     .update(`${t}.${body}`)
     .digest('hex');
   client.global.set('webhookBody', body);
-  client.global.set('webhookSignature', `t=${t},v=${digest}`);
+  client.global.set('webhookSignature', `t=${t},v1=${digest}`);
   client.test("status is 200", () => client.assert(response.status === 200));
 %}
 
