@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"embed"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -46,9 +48,7 @@ func NewServer(deps Dependencies) *Server {
 	}
 
 	router := chi.NewRouter()
-	router.Use(middleware.RequestID)
-	router.Use(middleware.RealIP)
-	router.Use(middleware.Recoverer)
+	server.installMiddleware(router)
 
 	router.Get("/healthz", server.health)
 	router.Get("/readyz", server.ready)
@@ -87,6 +87,49 @@ func NewServer(deps Dependencies) *Server {
 }
 
 func (s *Server) Handler() http.Handler { return s.router }
+
+// installMiddleware configures the shared stack on a router: RequestID, the
+// envelope-writing recoverer, and the envelope 404/405 handlers, so every
+// failure the API produces uses the single M1 error format.
+func (s *Server) installMiddleware(router chi.Router) {
+	router.Use(middleware.RequestID)
+	router.Use(middleware.RealIP)
+	router.Use(s.recoverer)
+	router.NotFound(s.notFound)
+	router.MethodNotAllowed(s.methodNotAllowed)
+}
+
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, http.StatusNotFound, "not_found", "route not found", nil)
+}
+
+func (s *Server) methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed",
+		"method not allowed for this route", nil)
+}
+
+// recoverer renders a panic as the standard 500 envelope and logs the stack,
+// instead of chi's plain-text response. http.ErrAbortHandler is re-panicked
+// as the net/http contract requires.
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			recovered := recover()
+			if recovered == nil {
+				return
+			}
+			// net/http's abort signal is not a bug: let it propagate
+			if recovered == http.ErrAbortHandler {
+				panic(recovered)
+			}
+			s.log.Error("panic while handling request", "panic", fmt.Sprint(recovered),
+				"method", r.Method, "path", r.URL.Path, "stack", string(debug.Stack()))
+			writeError(w, r, http.StatusInternalServerError, "internal_error",
+				"the server hit an unexpected error handling this request", nil)
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
