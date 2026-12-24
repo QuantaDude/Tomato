@@ -296,6 +296,17 @@ Default prep time is 15 minutes. `promised_at` is set at creation and defines "l
 
 ## 9. Payment webhook
 
+The request the tests send, exactly as the brief specifies it:
+
+```text
+POST /api/payments/webhook
+X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
+
+{"id":"<event uuid>","type":"payment.succeeded","data":{"order_id":"<order uuid>","amount":250.00}}
+```
+
+The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The signature component is `v1`, not `v`.
+
 1. Read the raw body (64 KB limit) before any JSON parsing.
 2. Parse `X-Signature`. Reject a timestamp more than 300 s from server time.
 3. Compare HMAC-SHA256 of `"<t>.<raw body>"` using `hmac.Equal`. Failures return 401.
