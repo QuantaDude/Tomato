@@ -284,7 +284,7 @@ func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Ord
 		if err := recordEvent(ctx, tx, order.ID, in.ActorID, from, in.To); err != nil {
 			return err
 		}
-		return releaseSlot(ctx, tx, order.AssignedRiderID, in.To)
+		return releaseSlot(ctx, tx, &order, in.To)
 	})
 	if err != nil {
 		return Order{}, err
@@ -299,15 +299,19 @@ func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Ord
 }
 
 // updateStatus pins the from-status so even a lost FOR UPDATE cannot apply
-// an illegal edge, and refreshes the returned row from RETURNING.
+// an illegal edge, and refreshes the returned row from RETURNING. A paid
+// order being cancelled flips to REFUND_REQUIRED in the same statement.
 func updateStatus(ctx context.Context, tx pgx.Tx, order *Order, from, to Status) error {
 	err := tx.QueryRow(ctx, `
 		UPDATE orders SET status = $1, updated_at = now(),
-		                  ready_at = CASE WHEN $1 = 'READY' THEN now() ELSE ready_at END
+		                  ready_at = CASE WHEN $1 = 'READY' THEN now() ELSE ready_at END,
+		                  payment_status = CASE
+		                      WHEN $1 = 'CANCELLED' AND payment_status = 'SUCCEEDED'
+		                      THEN 'REFUND_REQUIRED' ELSE payment_status END
 		 WHERE id = $2 AND status = $3
-		 RETURNING updated_at, ready_at`,
+		 RETURNING updated_at, ready_at, payment_status`,
 		string(to), order.ID, string(from)).
-		Scan(&order.UpdatedAt, &order.ReadyAt)
+		Scan(&order.UpdatedAt, &order.ReadyAt, &order.PaymentStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrConcurrentChange
 	}
@@ -326,16 +330,37 @@ func recordEvent(ctx context.Context, tx pgx.Tx, orderID, actor uuid.UUID, from,
 	return err
 }
 
-// releaseSlot decrements active_orders for the rider of a finished order.
-// The active_orders > 0 guard plus the riders CHECK keep the count at zero
-// even if dispatch (Step 5) ever double-releases.
-func releaseSlot(ctx context.Context, tx pgx.Tx, rider *uuid.UUID, to Status) error {
-	if rider == nil || (to != StatusDelivered && to != StatusCancelled) {
+// releaseSlot frees the rider of a finished order and cancels any
+// pending offer, inside the transition transaction: capacity is never
+// leaked and an ignore penalty is never applied for a cancellation.
+func releaseSlot(ctx context.Context, tx pgx.Tx, order *Order, to Status) error {
+	if to != StatusDelivered && to != StatusCancelled {
 		return nil
 	}
-	_, err := tx.Exec(ctx,
-		`UPDATE riders SET active_orders = active_orders - 1
-		  WHERE id = $1 AND active_orders > 0`, *rider)
+	if order.AssignedRiderID != nil {
+		// idle_since moves only when the last live slot is freed; the
+		// right-hand side sees the old row, so the check is exact
+		if _, err := tx.Exec(ctx, `
+			UPDATE riders SET active_orders = active_orders - 1,
+			       idle_since = CASE WHEN active_orders - 1 + reserved_orders = 0
+			                         THEN now() ELSE idle_since END
+			 WHERE id = $1 AND active_orders > 0`, *order.AssignedRiderID); err != nil {
+			return err
+		}
+	}
+	if to != StatusCancelled {
+		return nil
+	}
+	// the pending offer dies with the order, releasing its reservation;
+	// the later expiry job finds no pending row and adds no penalty
+	_, err := tx.Exec(ctx, `
+		WITH cancelled AS (
+		  UPDATE offers SET status = 'CANCELLED', responded_at = now()
+		   WHERE order_id = $1 AND status = 'PENDING'
+		   RETURNING rider_id)
+		UPDATE riders SET reserved_orders = reserved_orders - 1
+		 WHERE id IN (SELECT rider_id FROM cancelled) AND reserved_orders > 0`,
+		order.ID)
 	return err
 }
 

@@ -1,16 +1,514 @@
+// Package dispatch owns the offering workflow of ARCHITECTURE section 7:
+// nearest eligible rider, capacity reservation, offer expiry with the
+// ignore cooldown, and the reconciler safety net.
 package dispatch
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/quantadude/tomato/internal/geo"
+	"github.com/quantadude/tomato/internal/platform/postgres"
+	"github.com/quantadude/tomato/internal/riders"
 )
 
-var ErrNotImplemented = errors.New("dispatch service is not implemented yet")
+var (
+	// ErrOfferGone is 404: the offer does not exist for this rider.
+	ErrOfferGone = errors.New("no such offer for this rider")
+	// ErrOfferExpired is 410: the 30-second window is over.
+	ErrOfferExpired = errors.New("the offer has expired")
+	// ErrOrderUnavailable is 409: the order no longer takes a rider.
+	ErrOrderUnavailable = errors.New("the order cannot take a rider")
+)
 
-type Service struct{}
+// Settings carries the dispatch knobs from config (section 14).
+type Settings struct {
+	Rings        []float64
+	OfferTTL     time.Duration
+	CooldownBase time.Duration
+	CooldownMax  time.Duration
+}
 
-// DispatchReady is the boundary for the queue-driven dispatch workflow.
-// Implement candidate ranking and reservation in PostgreSQL transactions here.
-func (s *Service) DispatchReady(_ context.Context, _ string) error {
-	return ErrNotImplemented
+// DefaultSettings matches the documented defaults, so tests and a
+// minimal deployment describe the same behaviour.
+func DefaultSettings() Settings {
+	return Settings{
+		Rings:        []float64{5},
+		OfferTTL:     30 * time.Second,
+		CooldownBase: 2 * time.Minute,
+		CooldownMax:  10 * time.Minute,
+	}
+}
+
+// Enqueuer schedules dispatch-path tasks; queue.Enqueuer implements it
+// and tests fake it. Jobs always run in the worker, never in-process.
+type Enqueuer interface {
+	EnqueueDispatch(ctx context.Context, orderID string) error
+	EnqueueOfferExpiry(ctx context.Context, offerID string, in time.Duration) error
+}
+
+type Service struct {
+	db       *pgxpool.Pool
+	redis    *goredis.Client
+	settings Settings
+	enqueue  Enqueuer
+	log      *slog.Logger
+}
+
+func NewService(db *pgxpool.Pool, redisClient *goredis.Client, settings Settings, enqueue Enqueuer, logger *slog.Logger) *Service {
+	if len(settings.Rings) == 0 {
+		settings = DefaultSettings()
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{db: db, redis: redisClient, settings: settings, enqueue: enqueue, log: logger}
+}
+
+// eligibilitySQL is section 7 step 2: availability, spare capacity, no
+// active cooldown, and not offered this order in the last 2 minutes.
+const eligibilitySQL = `
+	SELECT id FROM riders
+	 WHERE id = ANY($1) AND is_available
+	   AND active_orders + reserved_orders < capacity
+	   AND (cooldown_until IS NULL OR cooldown_until <= now())
+	   AND id NOT IN (SELECT rider_id FROM offers
+	                   WHERE order_id = $2 AND created_at > now() - interval '2 minutes')`
+
+// reserveSQL reserves one capacity slot, repeating the eligibility
+// conditions so a rider who filled up since the candidate scan is
+// skipped instead of overbooked.
+const reserveSQL = `
+	UPDATE riders SET reserved_orders = reserved_orders + 1
+	 WHERE id = $1 AND is_available
+	   AND active_orders + reserved_orders < capacity
+	   AND (cooldown_until IS NULL OR cooldown_until <= now())`
+
+// DispatchReady offers one READY order to the nearest eligible rider.
+// No rider free is not an error: the reconciler retries until one is.
+func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
+	id, err := uuid.Parse(orderID)
+	if err != nil {
+		// a malformed id can never succeed, so retrying it 25 times
+		// would only hide the problem; log and drop the task
+		s.log.Error("dispatch task carries a malformed order id", "order_id", orderID)
+		return nil
+	}
+
+	var restLat, restLng float64
+	err = s.db.QueryRow(ctx, `
+		SELECT r.lat, r.lng FROM orders o
+		JOIN restaurants r ON r.id = o.restaurant_id
+		WHERE o.id = $1`, id).Scan(&restLat, &restLng)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load order for dispatch: %w", err)
+	}
+
+	candidates, err := s.candidates(ctx, restLat, restLng, id)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	return s.offerTo(ctx, id, candidates)
+}
+
+// candidates runs the section 7 ring scan: nearest-first geo search per
+// ring, freshness-filtered in riders.Nearest, eligibility-filtered in
+// SQL, stopping at the first ring that yields anyone.
+func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid.UUID) ([]uuid.UUID, error) {
+	for _, ringKm := range s.settings.Rings {
+		found, err := riders.Nearest(ctx, s.redis, lat, lng, ringKm, 200)
+		if err != nil {
+			return nil, fmt.Errorf("scan riders near the restaurant: %w", err)
+		}
+		if len(found) == 0 {
+			continue
+		}
+		ids := make([]uuid.UUID, 0, len(found))
+		for _, at := range found {
+			if id, err := uuid.Parse(at.ID); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows, err := s.db.Query(ctx, eligibilitySQL, ids, orderID)
+		if err != nil {
+			return nil, fmt.Errorf("filter eligible riders: %w", err)
+		}
+		eligible, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return nil, fmt.Errorf("collect eligible riders: %w", err)
+		}
+		if len(eligible) > 0 {
+			eligibleSet := make(map[uuid.UUID]bool, len(eligible))
+			for _, id := range eligible {
+				eligibleSet[id] = true
+			}
+			ordered := make([]uuid.UUID, 0, len(eligible))
+			for _, id := range ids {
+				if eligibleSet[id] {
+					ordered = append(ordered, id)
+				}
+			}
+			return ordered, nil
+		}
+	}
+	return nil, nil
+}
+
+// offerTo reserves a slot on the first candidate that still qualifies
+// and inserts the pending offer, all under the order row lock, so two
+// dispatchers can never offer one order to two riders.
+func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []uuid.UUID) error {
+	var offerID uuid.UUID
+	err := postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
+		var status string
+		var assigned *uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
+			orderID).Scan(&status, &assigned)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock order for offering: %w", err)
+		}
+		if status != "READY" || assigned != nil {
+			return nil
+		}
+		var pending bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM offers
+			                WHERE order_id = $1 AND status = 'PENDING')`,
+			orderID).Scan(&pending); err != nil {
+			return fmt.Errorf("check pending offer: %w", err)
+		}
+		if pending {
+			return nil
+		}
+
+		for _, riderID := range candidates {
+			tag, err := tx.Exec(ctx, reserveSQL, riderID)
+			if err != nil {
+				return fmt.Errorf("reserve rider slot: %w", err)
+			}
+			if tag.RowsAffected() != 1 {
+				continue
+			}
+			err = tx.QueryRow(ctx, `
+				INSERT INTO offers (order_id, rider_id, status, expires_at)
+				VALUES ($1, $2, 'PENDING', now() + $3::interval)
+				RETURNING id`,
+				orderID, riderID, sqlSeconds(s.settings.OfferTTL)).Scan(&offerID)
+			if err != nil {
+				return fmt.Errorf("insert offer: %w", err)
+			}
+			return nil
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if offerID == uuid.Nil {
+		return nil
+	}
+	if s.enqueue == nil {
+		// no enqueuer wired (unit tests): the reconciler's expiry sweep
+		// is the documented backstop for a missing expiry job anyway
+		s.log.Warn("no enqueuer wired; offer expiry left to the reconciler",
+			"offer_id", offerID)
+		return nil
+	}
+	// the expiry job only makes sense after the offer row committed; if
+	// the enqueue fails the reconciler's expiry sweep is the backstop
+	if err := s.enqueue.EnqueueOfferExpiry(ctx, offerID.String(), s.settings.OfferTTL); err != nil {
+		s.log.Error("enqueue offer expiry", "offer_id", offerID, "error", err)
+	}
+	return nil
+}
+
+// Accept assigns the order to the accepting rider. The whole check and
+// move runs in one transaction under the order lock (order, offer,
+// rider), so a 100-way race yields one assignment; repeats succeed.
+func (s *Service) Accept(ctx context.Context, offerID, riderID uuid.UUID) (uuid.UUID, error) {
+	var orderID uuid.UUID
+	err := s.db.QueryRow(ctx,
+		`SELECT order_id FROM offers WHERE id = $1 AND rider_id = $2`,
+		offerID, riderID).Scan(&orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrOfferGone
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("load offer: %w", err)
+	}
+
+	err = postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
+		var status string
+		var assigned *uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
+			orderID).Scan(&status, &assigned)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrOrderUnavailable
+		}
+		if err != nil {
+			return fmt.Errorf("lock order for accept: %w", err)
+		}
+
+		var offerStatus string
+		err = tx.QueryRow(ctx,
+			`SELECT status FROM offers WHERE id = $1 AND rider_id = $2`,
+			offerID, riderID).Scan(&offerStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrOfferGone
+		}
+		if err != nil {
+			return fmt.Errorf("load offer status: %w", err)
+		}
+		if offerStatus == "ACCEPTED" {
+			if assigned != nil && *assigned == riderID {
+				// the caller already accepted; repeating is a success
+				return nil
+			}
+			return ErrOrderUnavailable
+		}
+
+		tag, err := tx.Exec(ctx, `
+			UPDATE offers SET status = 'ACCEPTED', responded_at = now()
+			 WHERE id = $1 AND rider_id = $2
+			   AND status = 'PENDING' AND expires_at > now()`,
+			offerID, riderID)
+		if err != nil {
+			return fmt.Errorf("accept offer: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			// expired, cancelled or already taken by someone else
+			return ErrOfferExpired
+		}
+		tag, err = tx.Exec(ctx, `
+			UPDATE orders SET assigned_rider_id = $1, updated_at = now()
+			 WHERE id = $2 AND assigned_rider_id IS NULL AND status = 'READY'`,
+			riderID, orderID)
+		if err != nil {
+			return fmt.Errorf("assign order: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrOrderUnavailable
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE riders SET reserved_orders = reserved_orders - 1,
+			                  active_orders = active_orders + 1,
+			                  ignored_streak = 0, cooldown_until = NULL
+			 WHERE id = $1`, riderID)
+		if err != nil {
+			return fmt.Errorf("move rider counters: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return orderID, nil
+}
+
+// Expire closes one offer past its TTL. Only a row change applies the
+// penalty and re-enqueues dispatch, so a duplicate expiry job adds no
+// cooldown and never double-frees a slot.
+func (s *Service) Expire(ctx context.Context, offerID uuid.UUID) (bool, error) {
+	var orderID uuid.UUID
+	err := s.db.QueryRow(ctx,
+		`SELECT order_id FROM offers WHERE id = $1`, offerID).Scan(&orderID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load offer for expiry: %w", err)
+	}
+
+	changed := false
+	err = postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
+		// lock order, then offer, then rider (section 7)
+		var status string
+		err := tx.QueryRow(ctx,
+			`SELECT status FROM orders WHERE id = $1 FOR UPDATE`, orderID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock order for expiry: %w", err)
+		}
+
+		var riderID uuid.UUID
+		err = tx.QueryRow(ctx, `
+			UPDATE offers SET status = 'EXPIRED', responded_at = now()
+			 WHERE id = $1 AND status = 'PENDING' AND expires_at <= now()
+			 RETURNING rider_id`, offerID).Scan(&riderID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("expire offer: %w", err)
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE riders SET reserved_orders = reserved_orders - 1,
+			       ignored_streak = ignored_streak + 1,
+			       cooldown_until = now() + LEAST($1::interval * (ignored_streak + 1),
+			                                    $2::interval)
+			 WHERE id = $3`,
+			sqlSeconds(s.settings.CooldownBase), sqlSeconds(s.settings.CooldownMax), riderID)
+		if err != nil {
+			return fmt.Errorf("apply ignore penalty: %w", err)
+		}
+		changed = true
+		return nil
+	})
+	if err != nil || !changed {
+		return changed, err
+	}
+	if s.enqueue == nil {
+		return true, nil
+	}
+	// the order still needs a rider: dispatch moves to the next one
+	if err := s.enqueue.EnqueueDispatch(ctx, orderID.String()); err != nil {
+		s.log.Error("re-enqueue dispatch after expiry", "order_id", orderID, "error", err)
+	}
+	return true, nil
+}
+
+// Offer is one pending offer as the rider sees it (decision 36).
+type Offer struct {
+	OfferID   string    `json:"offer_id"`
+	OrderID   string    `json:"order_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Pickup    Point     `json:"pickup"`
+	Drop      Point     `json:"drop"`
+	DistanceM float64   `json:"distance_m"`
+}
+
+// Point is a {lat,lng} pair in the offers response.
+type Point struct {
+	Lat float64 `json:"lat"`
+	Lng float64 `json:"lng"`
+}
+
+// ListOffers returns the caller's live offers only: pending and still
+// inside the 30-second window, earliest deadline first.
+func (s *Service) ListOffers(ctx context.Context, riderID uuid.UUID) ([]Offer, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT o.id, o.order_id, o.expires_at,
+		       r.lat, r.lng, ord.delivery_lat, ord.delivery_lng
+		  FROM offers o
+		  JOIN orders ord ON ord.id = o.order_id
+		  JOIN restaurants r ON r.id = ord.restaurant_id
+		 WHERE o.rider_id = $1 AND o.status = 'PENDING' AND o.expires_at > now()
+		 ORDER BY o.expires_at ASC`, riderID)
+	if err != nil {
+		return nil, fmt.Errorf("list rider offers: %w", err)
+	}
+	type offerRow struct {
+		OfferID, OrderID uuid.UUID
+		ExpiresAt        time.Time
+		RestLat, RestLng float64
+		DropLat, DropLng float64
+	}
+	scanned, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (offerRow, error) {
+		var r offerRow
+		err := row.Scan(&r.OfferID, &r.OrderID, &r.ExpiresAt,
+			&r.RestLat, &r.RestLng, &r.DropLat, &r.DropLng)
+		return r, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect rider offers: %w", err)
+	}
+
+	// the rider's live position decides distance_m: their last ping to
+	// the pickup, not the route, which is the number they decide on
+	var live *goredis.GeoPos
+	if s.redis != nil {
+		positions, err := s.redis.GeoPos(ctx, riders.GeoKey, riderID.String()).Result()
+		if err == nil && len(positions) > 0 {
+			live = positions[0]
+		}
+	}
+
+	offers := make([]Offer, 0, len(scanned))
+	for _, r := range scanned {
+		distance := 0.0
+		if live != nil {
+			distance = geo.DistanceM(live.Latitude, live.Longitude, r.RestLat, r.RestLng)
+		}
+		offers = append(offers, Offer{
+			OfferID:   r.OfferID.String(),
+			OrderID:   r.OrderID.String(),
+			ExpiresAt: r.ExpiresAt,
+			Pickup:    Point{Lat: r.RestLat, Lng: r.RestLng},
+			Drop:      Point{Lat: r.DropLat, Lng: r.DropLng},
+			DistanceM: distance,
+		})
+	}
+	return offers, nil
+}
+
+// Reconcile is the 2-second safety net: expire overdue offers, then
+// re-dispatch READY orders with no rider and no pending offer. It runs
+// inside the worker; the enqueue's Unique window limits duplicates.
+func (s *Service) Reconcile(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, `
+		SELECT id FROM offers
+		 WHERE status = 'PENDING' AND expires_at <= now()
+		 ORDER BY order_id, id`)
+	if err != nil {
+		return fmt.Errorf("find overdue offers: %w", err)
+	}
+	overdue, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("collect overdue offers: %w", err)
+	}
+	for _, offerID := range overdue {
+		if _, err := s.Expire(ctx, offerID); err != nil {
+			s.log.Error("reconciler expire offer", "offer_id", offerID, "error", err)
+		}
+	}
+	if s.enqueue == nil {
+		return nil
+	}
+
+	rows, err = s.db.Query(ctx, `
+		SELECT id FROM orders
+		 WHERE status = 'READY' AND assigned_rider_id IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM offers
+		                    WHERE order_id = orders.id AND status = 'PENDING')
+		 ORDER BY ready_at
+		 LIMIT 500`)
+	if err != nil {
+		return fmt.Errorf("find riderless ready orders: %w", err)
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("collect riderless ready orders: %w", err)
+	}
+	for _, orderID := range waiting {
+		if err := s.enqueue.EnqueueDispatch(ctx, orderID.String()); err != nil {
+			s.log.Error("reconciler enqueue dispatch", "order_id", orderID, "error", err)
+		}
+	}
+	return nil
+}
+
+// sqlSeconds renders a duration the interval casts understand.
+func sqlSeconds(d time.Duration) string {
+	return fmt.Sprintf("%d seconds", int64(d/time.Second))
 }
