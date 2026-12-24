@@ -109,7 +109,7 @@ jobs:
         env:
           PGPASSWORD: tomato
       - name: Run the manual HTTPyac suite
-        run: sh scripts/ci-httpyac.sh
+        run: bash scripts/ci-httpyac.sh
 
   # Production-shaped boot: APP_ENV=production with RUN_WORKER=true on an
   # empty database (the binary brings its own schema up), then the smoke
@@ -153,4 +153,4 @@ jobs:
           go-version: '1.27.5'
           cache: true
       - name: Production boot smoke (RUN_WORKER=true)
-        run: sh scripts/ci-production-smoke.sh
+        run: bash scripts/ci-production-smoke.sh

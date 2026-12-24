@@ -7,6 +7,11 @@ set -euo pipefail
 : "${DATABASE_URL:?DATABASE_URL must point at the CI Postgres}"
 : "${REDIS_ADDR:?REDIS_ADDR must point at the CI Redis}"
 
+# the seed and the API both load the full config, so the job needs the
+# same secrets the test job uses unless the caller set its own
+export JWT_SECRET=${JWT_SECRET:-ci-secret-that-is-long-enough-for-hmac-keys}
+export WEBHOOK_SECRET=${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+
 cd "$(dirname "$0")/.."
 
 echo "== building cmd/api"
