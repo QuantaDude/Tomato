@@ -25,6 +25,7 @@ var (
 	ErrKeyReused        = errors.New("idempotency key was used with a different body")
 	ErrPaymentNeeded    = errors.New("payment required before acceptance")
 	ErrNoCustomer       = errors.New("customer profile is missing")
+	ErrNoLocation       = errors.New("customer has no registered location")
 	ErrRestaurantGone   = errors.New("restaurant does not exist")
 	ErrConcurrentChange = errors.New("order changed under the transition")
 )
@@ -70,7 +71,9 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 	digest := hex.EncodeToString(sum[:])
 
 	err = postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
-		var lat, lng float64
+		// the schema allows a customer without a location; scan nullable
+		// columns and only fall back to them when both exist
+		var lat, lng *float64
 		if err := tx.QueryRow(ctx,
 			`SELECT lat, lng FROM customers WHERE id = $1`, in.CustomerID).
 			Scan(&lat, &lng); err != nil {
@@ -81,7 +84,10 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 		}
 		drop := in.Drop
 		if drop == nil {
-			drop = &Drop{Lat: lat, Lng: lng}
+			if lat == nil || lng == nil {
+				return ErrNoLocation
+			}
+			drop = &Drop{Lat: *lat, Lng: *lng}
 		}
 
 		var id uuid.UUID
