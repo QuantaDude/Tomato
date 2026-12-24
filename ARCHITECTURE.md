@@ -176,7 +176,7 @@ Set `DelayedTaskCheckInterval: time.Second`. The asynq default is 5 s, which wou
 
 ### Offering
 
-1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider.
+1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider. If stale riders crowd live ones out of that count, `riders.Nearest` doubles it — up to 1000 — until enough live riders are found or the geo set is exhausted.
 2. **Filter.** Keep riders seen in the last 60 s (`riders:seen`), then check eligibility in SQL and keep the geo order in Go:
 
 ```sql

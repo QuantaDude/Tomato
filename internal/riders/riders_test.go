@@ -161,23 +161,63 @@ func TestNearestOrdersAndExcludesSilentRiders(t *testing.T) {
 		t.Fatalf("Nearest(5 km) = %+v, want the 2 km rider last", got)
 	}
 
-	// the count caps the geo scan before freshness is applied (section 7
-	// runs GEOSEARCH COUNT first, then filters), so the silent rider at
-	// 100 m consumes the single slot and nothing online is left
+	// the count is only the starting cap for the geo scan: stale riders
+	// no longer consume slots, because the scan doubles until a live
+	// rider fits - here the silent rider at 100 m cannot starve the one
+	// at 200 m out of a single-slot query
 	got, err = Nearest(ctx, client, anchorLat, anchorLng, 5, 1)
 	if err != nil {
 		t.Fatalf("Nearest(count 1) error = %v", err)
 	}
-	if len(got) != 0 {
-		t.Fatalf("Nearest(count 1) = %+v, want the silent rider to consume the slot", got)
+	if len(got) != 1 || got[0].ID != fresh200 {
+		t.Fatalf("Nearest(count 1) = %+v, want %s behind the silent rider", got, fresh200)
 	}
 
 	got, err = Nearest(ctx, client, anchorLat, anchorLng, 5, 2)
 	if err != nil {
 		t.Fatalf("Nearest(count 2) error = %v", err)
 	}
-	if len(got) != 1 || got[0].ID != fresh200 {
-		t.Fatalf("Nearest(count 2) = %+v, want only %s after the filter", got, fresh200)
+	if len(got) != 2 || got[0].ID != fresh200 || got[1].ID != fresh300 {
+		t.Fatalf("Nearest(count 2) = %+v, want %s then %s after the filter",
+			got, fresh200, fresh300)
+	}
+}
+
+// 300 stale riders sit closer to the anchor than one live rider: the
+// first 200-candidate geo scan returns only stale riders, so Nearest
+// must double the count and still find the live one.
+func TestNearestFindsLiveRidersBehindAStaleCrowd(t *testing.T) {
+	client := openTestRedis(t)
+	ctx := context.Background()
+
+	const anchorLat, anchorLng = 28.6100, 77.2000
+	live := uuid.NewString()
+	stale := time.Now().Add(-2 * time.Minute).Unix()
+
+	pipe := client.Pipeline()
+	for i := range 300 {
+		// ~111 km per degree: offsets 0.0009..0.0036 are ~100..400 m out
+		id := uuid.NewString()
+		pipe.GeoAdd(ctx, GeoKey, &goredis.GeoLocation{
+			Name: id, Longitude: anchorLng,
+			Latitude: anchorLat + 0.0009 + float64(i)*0.00001})
+		pipe.ZAdd(ctx, SeenKey, goredis.Z{Member: id, Score: float64(stale)})
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		t.Fatalf("seed the stale crowd: %v", err)
+	}
+	// the live rider is beyond every stale one, ~500 m out
+	if err := Ping(ctx, client, live, anchorLat+0.0045, anchorLng); err != nil {
+		t.Fatalf("ping the live rider: %v", err)
+	}
+
+	got, err := Nearest(ctx, client, anchorLat, anchorLng, 1, 0)
+	if err != nil {
+		t.Fatalf("Nearest() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID != live {
+		t.Fatalf("Nearest() = %+v, want only %s: 300 stale riders at "+
+			"100-400 m must not crowd the live rider at ~500 m out", got, live)
 	}
 }
 
