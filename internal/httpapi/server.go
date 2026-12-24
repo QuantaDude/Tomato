@@ -16,7 +16,7 @@ import (
 	"github.com/quantadude/tomato/internal/orders"
 )
 
-//go:embed openapi.yaml
+//go:embed openapi.yaml swagger-ui
 var openAPISpec embed.FS
 
 type Dependencies struct {
@@ -53,6 +53,7 @@ func NewServer(deps Dependencies) *Server {
 	router.Get("/healthz", server.health)
 	router.Get("/readyz", server.ready)
 	router.Get("/docs", server.docs)
+	router.Get("/docs/assets/*", server.swaggerAsset)
 	router.Get("/openapi.yaml", server.openapi)
 
 	router.Route("/api", func(api chi.Router) {
@@ -169,11 +170,39 @@ func (s *Server) openapi(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(body)
 }
 
+// docs serves the Swagger UI page with fully local assets, so the
+// documentation works even when a CDN like unpkg is blocked.
 func (s *Server) docs(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tomato Live API</title><link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head>
-<body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<title>Tomato Live API</title><link rel="stylesheet" href="/docs/assets/swagger-ui.css"></head>
+<body><div id="swagger-ui"></div><script src="/docs/assets/swagger-ui-bundle.js"></script>
 <script>window.onload=()=>SwaggerUIBundle({url:'/openapi.yaml',dom_id:'#swagger-ui'});</script></body></html>`))
+}
+
+// swaggerAsset serves the vendored Swagger UI files (Apache-2.0, see
+// swagger-ui/LICENSE in the source tree) from an allowlist; the names are
+// fixed, so no path parameter reaches the filesystem.
+func (s *Server) swaggerAsset(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "*")
+	var contentType string
+	switch name {
+	case "swagger-ui.css":
+		contentType = "text/css; charset=utf-8"
+	case "swagger-ui-bundle.js":
+		contentType = "application/javascript; charset=utf-8"
+	default:
+		writeError(w, r, http.StatusNotFound, "not_found", "asset not found", nil)
+		return
+	}
+	body, err := openAPISpec.ReadFile("swagger-ui/" + name)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "asset unavailable", nil)
+		return
+	}
+	// the assets only change with a new binary; cache them hard
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", contentType)
+	_, _ = w.Write(body)
 }
