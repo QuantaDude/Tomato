@@ -5,13 +5,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/hibiken/asynq"
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/queue"
+	"github.com/quantadude/tomato/internal/riders"
+
+	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 )
 
+// SweepInterval follows ARCHITECTURE section 6: the sweeper runs every
+// 10 seconds, reclaiming riders silent past the online window.
+const SweepInterval = 10 * time.Second
+
 func Run(ctx context.Context, redisAddr, redisPassword string, redisDB int, logger *slog.Logger) error {
+	// the location store sweeper needs its own client beside asynq's
+	sweeper, err := redisplatform.Open(ctx, redisAddr, redisPassword, redisDB)
+	if err != nil {
+		return fmt.Errorf("connect sweeper Redis: %w", err)
+	}
+	defer sweeper.Close()
+	go sweepLoop(ctx, sweeper, SweepInterval, logger)
+
 	server := asynq.NewServer(asynq.RedisClientOpt{
 		Addr:     redisAddr,
 		Password: redisPassword,
@@ -50,4 +68,22 @@ func Run(ctx context.Context, redisAddr, redisPassword string, redisDB int, logg
 	logger.Info("shutting down worker")
 	server.Shutdown()
 	return nil
+}
+
+// sweepLoop reclaims offline riders' geo entries and freshness scores
+// on every tick. A failed sweep is logged and retried on the next tick:
+// dispatch filters on riders:seen, so a missed sweep delays nothing.
+func sweepLoop(ctx context.Context, client *goredis.Client, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := riders.Sweep(ctx, client); err != nil {
+				logger.Error("rider presence sweep failed", "error", err)
+			}
+		}
+	}
 }
