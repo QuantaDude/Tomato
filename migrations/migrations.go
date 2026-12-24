@@ -1,8 +1,6 @@
-// Package migrations embeds the project's migrations/*.up.sql and applies
-// them at startup: a fresh deployment brings its own schema up, so no
-// external migrate step is required. The bookkeeping (schema_migrations
-// table, version names, one transaction per migration) matches
-// scripts/migrate.sh exactly, so either path can run after the other.
+// Package migrations embeds migrations/*.up.sql and applies them at
+// startup, so a fresh deployment brings its own schema up. The bookkeeping
+// matches scripts/migrate.sh, so either path can run after the other.
 package migrations
 
 import (

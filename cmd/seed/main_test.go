@@ -2,10 +2,9 @@ package main
 
 import "testing"
 
-// The seed's database host must stay local: the development passwords are
+// The seed's database host must stay local: the dev passwords are
 // published, so the guard accepts only loopback targets, sockets and the
-// compose service name, and refuses everything else — including
-// look-alikes.
+// compose service name, and refuses everything else, look-alikes included.
 func TestAllowedSeedHost(t *testing.T) {
 	t.Parallel()
 	allowed := []string{

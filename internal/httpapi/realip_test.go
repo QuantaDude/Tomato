@@ -8,10 +8,9 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// chi's RealIP rewrites RemoteAddr from client-supplied X-Forwarded-For and
-// X-Real-IP headers, so any client could spoof its address — which would
-// poison request ids and any future rate limiting. The stack keeps the
-// dial address instead; a real proxy chain belongs in front of the server.
+// chi's RealIP rewrote RemoteAddr from client-supplied X-Forwarded-For and
+// X-Real-IP, so any client could spoof its address. The stack keeps the
+// dial address; a trusted proxy chain belongs in front of the server.
 func TestRemoteAddrIgnoresSpoofableHeaders(t *testing.T) {
 	t.Parallel()
 	server := newUnitServer(false)

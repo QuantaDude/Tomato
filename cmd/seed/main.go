@@ -100,10 +100,9 @@ func main() {
 	}
 }
 
-// checkSeedHost refuses a DATABASE_URL that points anywhere but a local
-// database: the development passwords are published, so no remote server
-// may ever receive them. pgx resolves the host exactly like the real
-// connection will (URL or DSN, including PGHOST).
+// checkSeedHost refuses a DATABASE_URL pointing anywhere but a local
+// database: the dev passwords are published, so no remote server may ever
+// receive them. pgx resolves the host like the real connection will.
 func checkSeedHost(databaseURL string) error {
 	cfg, err := pgx.ParseConfig(databaseURL)
 	if err != nil {

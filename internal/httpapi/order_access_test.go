@@ -9,10 +9,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// A non-owner who knows an order id used to reach the transition-legality
-// check first and get a 409 whose message named the order's current status.
-// Ownership is now checked before edge legality, so a foreign actor gets the
-// bare 403 while the owner still gets the honest 409.
+// A non-owner who knew an order id reached the edge-legality check first
+// and got a 409 naming the order's status. Ownership is checked earlier
+// now: foreign actors get the bare 403, the owner keeps the honest 409.
 func TestForeignActorTransitionsDoNotLeakStatus(t *testing.T) {
 	t.Parallel()
 	env := newOrderTestEnv(t)

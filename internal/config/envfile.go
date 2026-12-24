@@ -11,12 +11,9 @@ import (
 
 var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// ApplyDotEnv loads a .env file into the process environment the way the
-// seed commands need: values are taken literally (no shell expansion, so
-// spaces, $ and = survive), quotes are stripped, comments and blank lines
-// are skipped, and a variable already set in the real environment always
-// wins. A missing file is not an error. A malformed line is, so a broken
-// file cannot silently mask configuration.
+// ApplyDotEnv loads a .env file the way the seed commands need: values are
+// literal (no shell expansion, so spaces, $ and = survive), quotes are
+// stripped, the real environment wins, and malformed lines are errors.
 func ApplyDotEnv(path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

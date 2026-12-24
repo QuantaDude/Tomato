@@ -8,11 +8,9 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// PingRiders refreshes the Redis presence of every online seeded rider —
-// GEO position at the seeded coordinates plus a fresh riders:seen score —
-// so the fleet stays queryable for dispatch testing while it runs. Offline
-// riders are left absent. make ping-riders calls it in a loop; the
-// simulator can call it directly.
+// PingRiders refreshes every online seeded rider's Redis presence — geo
+// position plus a fresh riders:seen score — so dispatch testing sees a
+// live fleet; offline riders stay absent. The simulator can reuse it.
 func PingRiders(ctx context.Context, client *goredis.Client) error {
 	if client == nil {
 		return fmt.Errorf("ping riders: no Redis client")

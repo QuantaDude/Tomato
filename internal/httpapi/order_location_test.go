@@ -9,10 +9,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// The customers schema allows a NULL location (the (lat IS NULL) = (lng IS
-// NULL) check). An order without a drop used to 500 on the scan; it must
-// answer 400 telling the client to send a drop, and an explicit drop must
-// still work.
+// The customers schema allows a NULL location. An order without a drop
+// used to 500 on the scan; it must answer 400 asking for a drop, and an
+// explicit drop must still work.
 func TestCreateOrderWithoutDropAndCustomerLocation(t *testing.T) {
 	t.Parallel()
 	env := newOrderTestEnv(t)

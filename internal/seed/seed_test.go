@@ -78,8 +78,7 @@ func TestSeedIsIdempotent(t *testing.T) {
 
 // assertSeededState checks the seed's full documented contract: rows, the
 // six scenarios, one created event per order, rider counters and capacity,
-// an ACCEPTED offer per assigned order, no seed-owned payment events, and
-// correct Redis presence.
+// an ACCEPTED offer per assigned order, no payment events, Redis presence.
 func assertSeededState(t *testing.T, pool *pgxpool.Pool, client *goredis.Client) {
 	t.Helper()
 	ctx := context.Background()

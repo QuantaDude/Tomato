@@ -1,7 +1,6 @@
-// Command ping-riders refreshes the seeded riders' Redis presence in a loop
-// so dispatch testing works against a live fleet: the seed writes seen
-// scores 10 to 50 seconds in the past, and the freshness window is 60
-// seconds, so without pings the fleet goes dark within a minute.
+// Command ping-riders refreshes the seeded riders' Redis presence every
+// five seconds: the seed writes seen scores 10 to 50 s old and the freshness
+// window is 60 s, so without pings the fleet goes dark within a minute.
 package main
 
 import (

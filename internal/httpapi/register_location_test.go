@@ -13,9 +13,8 @@ import (
 )
 
 // Registration may set the location for customers and restaurants (both
-// coordinates, in range); riders never carry one, and omitting it keeps the
-// configured default. The registered location is what an order without a
-// drop delivers to.
+// coordinates, in range); riders never carry one. An order without a drop
+// delivers to the registered location.
 func TestRegisterWithOptionalLocation(t *testing.T) {
 	t.Parallel()
 	server := newIntegrationServer(t)
