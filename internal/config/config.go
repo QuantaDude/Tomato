@@ -27,9 +27,23 @@ type Config struct {
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
 const (
-	DefaultAdminEmail    = "admin@tomato.local"
+	DefaultAdminEmail = "admin@tomato.local"
+	// DefaultAdminPassword and PublishedJWTSecret ship in the repository, so
+	// they are development values: outside development or test they refuse
+	// to boot rather than authenticate strangers with known credentials.
 	DefaultAdminPassword = "admin-change-me-1234"
+	PublishedJWTSecret   = "local-development-secret-change-this-before-deploying-123456"
 )
+
+// IsDevelopmentEnv reports whether an APP_ENV spelling means development or
+// test; production, staging and anything unset do not.
+func IsDevelopmentEnv(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "development", "dev", "test", "testing":
+		return true
+	}
+	return false
+}
 
 func Load() (Config, error) {
 	cfg := Config{
@@ -89,6 +103,18 @@ func Load() (Config, error) {
 	}
 	if cfg.HTTPAddr == "" || cfg.DatabaseURL == "" || cfg.RedisAddr == "" {
 		return Config{}, errors.New("HTTP_ADDR, DATABASE_URL and REDIS_ADDR must not be empty")
+	}
+	// outside development and test the published secrets refuse to boot:
+	// anyone could log in as admin or forge tokens with them
+	if !IsDevelopmentEnv(os.Getenv("APP_ENV")) {
+		if cfg.JWTSecret == PublishedJWTSecret {
+			return Config{}, errors.New("JWT_SECRET is the published .env.example value; " +
+				"set a real secret or run with APP_ENV=development or test")
+		}
+		if cfg.AdminPassword == DefaultAdminPassword {
+			return Config{}, errors.New("ADMIN_PASSWORD is the default; " +
+				"set a real password or run with APP_ENV=development or test")
+		}
 	}
 	return cfg, nil
 }

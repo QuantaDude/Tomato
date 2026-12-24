@@ -38,6 +38,12 @@ development and shares the same `schema_migrations` bookkeeping, so the two
 paths can run in either order. The worker does not touch the database at
 boot, so it relies on nothing being migrated first.
 
+The example values are local-only: outside `APP_ENV=development` or `test`
+the API refuses to start with the published `.env.example` JWT secret or the
+default admin password, because both ship in the repository and would let
+anyone log in as admin or forge tokens. Set real values — or an explicit
+`APP_ENV` — for any deployment that is not local development.
+
 `make verify` runs gofmt, vet, build, `go test -race` and
 `scripts/check-comments.sh`. Set `TEST_DATABASE_URL` to also run the
 database-backed tests locally; CI does this for every push. The seed

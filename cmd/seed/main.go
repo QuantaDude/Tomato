@@ -33,7 +33,7 @@ func main() {
 		os.Exit(1)
 	}
 	// guard 2: a declared application environment must be development or test
-	if env := os.Getenv("APP_ENV"); env != "" && !developmentEnv(env) {
+	if env := os.Getenv("APP_ENV"); env != "" && !config.IsDevelopmentEnv(env) {
 		logger.Error("refusing to seed: APP_ENV is " + env +
 			"; this command may only run with APP_ENV=development or test")
 		os.Exit(1)
@@ -81,16 +81,6 @@ func main() {
 		logger.Error("seed failed", "error", err)
 		os.Exit(1)
 	}
-}
-
-// developmentEnv accepts the spellings a development or test configuration
-// realistically uses; production and staging never pass.
-func developmentEnv(env string) bool {
-	switch env {
-	case "development", "dev", "test", "testing":
-		return true
-	}
-	return false
 }
 
 // confirmDatabase verifies the connection really points at the database the
