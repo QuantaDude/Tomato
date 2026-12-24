@@ -73,7 +73,7 @@ func NewServer(deps Dependencies) *Server {
 			g.With(auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).Get("/orders/{id}/track", server.notImplemented("get order tracking"))
 
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
-				Post("/riders/{id}/location", server.notImplemented("ingest rider location"))
+				Post("/riders/{id}/location", server.riderLocation)
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
 				Get("/riders/{id}/offers", server.notImplemented("list rider offers"))
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).

@@ -194,8 +194,11 @@ paths:
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
-      description: PENDING (Step 4) — currently answers 501 not_implemented;
-        the guards (rider role, self id) are already enforced.
+      description: Records the position in the Redis location store
+        (GEOADD riders:geo, ZADD riders:seen, PUBLISH rider:<id>) and
+        answers 204 with no body. The rider role and self-id guards run
+        first; a rider is online only after the first ping and goes
+        offline after 60 s of silence.
       parameters:
         - $ref: '#/components/parameters/RiderID'
       requestBody:
@@ -209,11 +212,10 @@ paths:
                 lat: { type: number, minimum: -90, maximum: 90 }
                 lng: { type: number, minimum: -180, maximum: 180 }
       responses:
-        '202': { description: Location accepted }
+        '204': { description: Location recorded; no response body }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '501': { $ref: '#/components/responses/NotImplemented' }
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
