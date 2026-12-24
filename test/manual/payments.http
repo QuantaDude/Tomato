@@ -4,20 +4,46 @@
 # the amount-equals-total check and payment_status updates
 # (ARCHITECTURE section 9). Until then there is no way to pay an order over
 # HTTP; the development seed marks its scenarios paid directly.
+#
+# The signing below is already the real thing and verified: the carrier
+# request's script computes X-Signature as t=<unix seconds>,v=<hex HMAC of
+# "<t>.<body>" over exactly the bytes the webhook request sends (the same
+# JSON string is interpolated as the body), using the documented sandbox
+# webhook secret. When Step 6 lands, order-lifecycle.http can copy these two
+# requests to pay its own orders and stop consuming the one-shot seeded
+# scenarios.
 
-### The webhook endpoint is pending (no auth: the HMAC is the auth)
-# expect: 501 not_implemented
-POST {{baseUrl}}/api/payments/webhook
-Content-Type: application/json
-X-Signature: t=1,v=placeholder-signature
-
-{
-  "event_id": "123e4567-e89b-12d3-a456-426614174111",
-  "order_id": "123e4567-e89b-12d3-a456-426614174222",
-  "amount": 250.00,
-  "status": "SUCCEEDED"
-}
+### Sign the webhook payload (healthz is the script's carrier request)
+# expect: 200
+GET {{baseUrl}}/healthz
 
 > {%
-  client.test("status is 501", () => client.assert(response.status === 501));
+  const crypto = require('crypto');
+  const webhookSecret = 'whsec_aiopen_r2_test';
+  const body = JSON.stringify({
+    event_id: '00000000-0000-4000-8000-0000000000f1',
+    order_id: '00000000-0000-4000-8000-000000000000',
+    amount: 250.00,
+    status: 'SUCCEEDED',
+  });
+  const t = Math.floor(Date.now() / 1000);
+  const digest = crypto.createHmac('sha256', webhookSecret)
+    .update(`${t}.${body}`)
+    .digest('hex');
+  client.global.set('webhookBody', body);
+  client.global.set('webhookSignature', `t=${t},v=${digest}`);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Signed webhook (the HMAC is the auth; no bearer token)
+# expect: 501 not_implemented until Step 6 lands
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{webhookSignature}}
+
+{{webhookBody}}
+
+> {%
+  client.test("status is 501 while Step 6 is pending", () =>
+    client.assert(response.status === 501));
 %}
