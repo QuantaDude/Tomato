@@ -22,13 +22,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 WORKDIR /app
 
+FROM runtime AS worker
+COPY --from=build /out/worker /app/worker
+ENTRYPOINT ["/app/worker"]
+
+# last stage: a plain `docker build .` without --target produces the api
 FROM runtime AS api
 COPY --from=build /out/api /app/api
 EXPOSE 8080
 ENTRYPOINT ["/app/api"]
-
-FROM runtime AS worker
-COPY --from=build /out/worker /app/worker
-ENTRYPOINT ["/app/worker"]
 
 
