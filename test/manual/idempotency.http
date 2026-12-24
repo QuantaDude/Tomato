@@ -58,7 +58,7 @@ Content-Type: application/json
 
 > {%
   client.test("status is 201", () => client.assert(response.status === 201));
-  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
+  client.test("replay header", () => client.assert(response.headers.headers["idempotent-replayed"] === "true"));
 %}
 
 ### Same key, different items
@@ -156,5 +156,5 @@ Content-Type: application/json
 
 > {%
   client.test("status is 201", () => client.assert(response.status === 201));
-  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
+  client.test("replay header", () => client.assert(response.headers.headers["idempotent-replayed"] === "true"));
 %}

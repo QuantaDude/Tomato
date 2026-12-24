@@ -99,7 +99,7 @@ Content-Type: application/json
 %}
 
 ### Replay the seeded paid order (same key, same body, same customer)
-# expect: 200 with the seeded order, payment_status SUCCEEDED
+# expect: 201 with Idempotent-Replayed: true, payment_status SUCCEEDED
 # @name paidOrder
 POST {{baseUrl}}/api/orders
 Authorization: Bearer {{customerToken}}
@@ -116,7 +116,9 @@ Content-Type: application/json
 
 > {%
   client.global.set("paidOrderId", response.body.id);
-  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("status is 201", () => client.assert(response.status === 201));
+  client.test("replay header", () =>
+    client.assert(response.headers.headers["idempotent-replayed"] === "true"));
 %}
 
 ### The restaurant accepts the paid order
@@ -174,7 +176,7 @@ Content-Type: application/json
 > {%
   client.global.set("assignedOrderId", response.body.id);
   client.test("status is 201", () => client.assert(response.status === 201));
-  client.test("replay header", () => client.assert(response.headers["Idempotent-Replayed"] === "true"));
+  client.test("replay header", () => client.assert(response.headers.headers["idempotent-replayed"] === "true"));
 %}
 
 ### Login as an unassigned rider
