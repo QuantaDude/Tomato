@@ -1,0 +1,236 @@
+package tracking
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/riders"
+)
+
+// newTestService builds a service over the test Redis only: the stream
+// paths under test here never touch Postgres.
+func newTestService(t *testing.T) *Service {
+	t.Helper()
+	return NewService(nil, openTestRedis(t), nil)
+}
+
+// orderChannelMessage renders a message the way the publish side does.
+func orderChannelMessage(t *testing.T, msg OrderMessage) []byte {
+	t.Helper()
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("encode order message: %v", err)
+	}
+	return payload
+}
+
+// newTestStream opens a stream whose view is pinned by hand: order
+// READY, the given rider, pickup and drop on the same meridian.
+func newTestStream(t *testing.T, svc *Service, riderID uuid.UUID, lastRider bool) *Stream {
+	t.Helper()
+	ctx := context.Background()
+	sub, err := svc.hub.Subscribe(ctx, orderChannel(testOrderID))
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	t.Cleanup(sub.Close)
+	stream := &Stream{
+		svc: svc,
+		sub: sub,
+		order: orders.Order{
+			ID:              testOrderID,
+			Status:          orders.StatusReady,
+			AssignedRiderID: &riderID,
+			DeliveryLat:     28.60 + meridianDegrees(3000),
+			DeliveryLng:     77.20,
+			CreatedAt:       time.Now(),
+		},
+		pickup:     orders.Drop{Lat: 28.60, Lng: 77.20},
+		lastStatus: orders.StatusReady,
+	}
+	if lastRider {
+		stream.lastRider = &riderID
+	}
+	return stream
+}
+
+var testOrderID = uuid.MustParse("00000000-0000-4000-8000-000000000aaa")
+
+// pushOrder and pushPing feed the stream's queue the way the hub would.
+func pushOrder(t *testing.T, stream *Stream, msg OrderMessage) {
+	t.Helper()
+	stream.sub.queue.push(message{
+		channel: orderChannel(stream.order.ID), payload: orderChannelMessage(t, msg)})
+}
+
+func pushPing(t *testing.T, stream *Stream, ping riders.PingEvent) {
+	t.Helper()
+	payload, err := json.Marshal(ping)
+	if err != nil {
+		t.Fatalf("encode ping: %v", err)
+	}
+	stream.sub.queue.push(message{
+		channel: riderChannel(*stream.order.AssignedRiderID), payload: payload})
+}
+
+func TestStreamDeduplicatesStatuses(t *testing.T) {
+	svc := newTestService(t)
+	rider := uuid.New()
+	stream := newTestStream(t, svc, rider, true)
+
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "READY"})
+	if events := stream.Drain(context.Background()); len(events) != 0 {
+		t.Fatalf("a duplicate READY status produced %v", events)
+	}
+
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "PICKED_UP"})
+	events := stream.Drain(context.Background())
+	if len(events) != 1 || events[0].Name != eventNameStatus {
+		t.Fatalf("PICKED_UP produced %v, want one status event", events)
+	}
+	var payload StatusEvent
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatalf("decode status event: %v", err)
+	}
+	if payload.Status != "PICKED_UP" || payload.ETA == nil {
+		t.Fatalf("status event = %+v, want PICKED_UP with an ETA", payload)
+	}
+	if events[0].Status != orders.StatusPickedUp {
+		t.Fatalf("event status = %s, want PICKED_UP", events[0].Status)
+	}
+}
+
+func TestStreamAssignmentFollowsTheRiderAndPricesTheETA(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true)
+	rider := uuid.New()
+	stream.order.AssignedRiderID = nil
+
+	pushOrder(t, stream, OrderMessage{
+		Type: messageTypeAssigned, RiderID: rider.String()})
+	events := stream.Drain(context.Background())
+	if len(events) != 1 || events[0].Name != eventNameAssigned {
+		t.Fatalf("assignment produced %v, want one assigned event", events)
+	}
+	var payload AssignedEvent
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatalf("decode assigned event: %v", err)
+	}
+	if payload.RiderID != rider.String() || payload.ETA == nil {
+		t.Fatalf("assigned event = %+v, want the rider and an ETA", payload)
+	}
+
+	// the stream now follows the rider's ping channel: a ping arrives
+	// as a location event whose ETA shrinks as the rider approaches
+	// the pickup (a READY order prices rider-to-restaurant first)
+	pushPing(t, stream, riders.PingEvent{
+		Lat: 28.60 - meridianDegrees(1000), Lng: 77.20, Ts: 1})
+	far := stream.Drain(context.Background())
+	if len(far) != 1 || far[0].Name != eventNameLocation {
+		t.Fatalf("the first ping produced %v, want one location event", far)
+	}
+	var farPayload LocationEvent
+	if err := json.Unmarshal(far[0].Data, &farPayload); err != nil {
+		t.Fatalf("decode location event: %v", err)
+	}
+
+	pushPing(t, stream, riders.PingEvent{
+		Lat: 28.60 - meridianDegrees(100), Lng: 77.20, Ts: 2})
+	near := stream.Drain(context.Background())
+	if len(near) != 1 {
+		t.Fatalf("the second ping produced %v, want one location event", near)
+	}
+	var nearPayload LocationEvent
+	if err := json.Unmarshal(near[0].Data, &nearPayload); err != nil {
+		t.Fatalf("decode location event: %v", err)
+	}
+	if nearPayload.ETA == nil || farPayload.ETA == nil {
+		t.Fatal("a location event is missing its ETA")
+	}
+	if !nearPayload.ETA.Before(*farPayload.ETA) {
+		t.Fatalf("the ETA did not shrink as the rider moved closer: %s then %s",
+			farPayload.ETA.Format(time.RFC3339), nearPayload.ETA.Format(time.RFC3339))
+	}
+
+	// a repeated assignment renders nothing
+	pushOrder(t, stream, OrderMessage{
+		Type: messageTypeAssigned, RiderID: rider.String()})
+	if events := stream.Drain(context.Background()); len(events) != 0 {
+		t.Fatalf("a repeated assignment produced %v", events)
+	}
+}
+
+func TestStreamClosesOnTerminalStatus(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true)
+
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "DELIVERED"})
+	events := stream.Drain(context.Background())
+	if len(events) != 1 {
+		t.Fatalf("DELIVERED produced %v, want one status event", events)
+	}
+	if !events[0].Terminal() {
+		t.Fatal("the DELIVERED status event is not terminal")
+	}
+	if !stream.done {
+		t.Fatal("the stream was not marked done")
+	}
+	if events, err := stream.Refresh(context.Background()); err != nil || len(events) != 0 {
+		t.Fatalf("Refresh after terminal produced %v (%v), want nothing", events, err)
+	}
+}
+
+func TestStreamSkipsMalformedMessages(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true)
+
+	stream.sub.queue.push(message{
+		channel: orderChannel(stream.order.ID), payload: []byte("not json")})
+	pushOrder(t, stream, OrderMessage{Type: "unknown-kind"})
+	if events := stream.Drain(context.Background()); len(events) != 0 {
+		t.Fatalf("malformed messages produced %v", events)
+	}
+
+	// the queue still works afterwards
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "PICKED_UP"})
+	if events := stream.Drain(context.Background()); len(events) != 1 {
+		t.Fatalf("a good message after bad ones produced %v", events)
+	}
+}
+
+// TestServicePositionReadsTheLocationStore pins the snapshot's position
+// source: the geo entry for coordinates, riders:seen for the timestamp.
+func TestServicePositionReadsTheLocationStore(t *testing.T) {
+	svc := newTestService(t)
+	rider := uuid.New()
+	if err := riders.Ping(context.Background(), svc.redis,
+		rider.String(), 28.61, 77.20); err != nil {
+		t.Fatalf("ping rider: %v", err)
+	}
+
+	pos := svc.position(context.Background(), &rider)
+	if pos == nil {
+		t.Fatal("position returned nil for an online rider")
+	}
+	// the geo store rounds through a geohash: compare past that jitter
+	if math.Abs(pos.Lat-28.61) > positionEpsilon || math.Abs(pos.Lng-77.20) > positionEpsilon {
+		t.Fatalf("position = %+v, want the pinged coordinates", pos)
+	}
+	if pos.Ts == 0 || time.Now().Unix()-pos.Ts > 5 {
+		t.Fatalf("position ts = %d, want the ping's unix time", pos.Ts)
+	}
+
+	unknown := uuid.New()
+	if pos := svc.position(context.Background(), &unknown); pos != nil {
+		t.Fatalf("position for a rider who never pinged = %+v, want nil", pos)
+	}
+	if pos := svc.position(context.Background(), nil); pos != nil {
+		t.Fatalf("position without a rider = %+v, want nil", pos)
+	}
+}
