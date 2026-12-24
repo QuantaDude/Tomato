@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -21,6 +22,10 @@ type Config struct {
 	DefaultLat           float64
 	DefaultLng           float64
 	DefaultRiderCapacity int
+	OfferTTL             time.Duration
+	DispatchRingsKm      []float64
+	IgnoreCooldownBase   time.Duration
+	IgnoreCooldownMax    time.Duration
 	EvalEnabled          bool
 	RunWorker            bool
 	LogLevel             string
@@ -96,6 +101,26 @@ func Load() (Config, error) {
 	}
 	cfg.RunWorker = runWorker
 
+	cfg.OfferTTL, err = parseDurationEnv("OFFER_TTL", 30*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DispatchRingsKm, err = parseRings(value("DISPATCH_RINGS_KM", "5"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.IgnoreCooldownBase, err = parseDurationEnv("IGNORE_COOLDOWN_BASE", 2*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.IgnoreCooldownMax, err = parseDurationEnv("IGNORE_COOLDOWN_MAX", 10*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.IgnoreCooldownMax < cfg.IgnoreCooldownBase {
+		return Config{}, errors.New("IGNORE_COOLDOWN_MAX must not be below IGNORE_COOLDOWN_BASE")
+	}
+
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")
 	}
@@ -131,4 +156,35 @@ func value(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// parseDurationEnv reads a Go duration like "30s" or "2m" from the
+// environment, so operators spell intervals the same way everywhere.
+func parseDurationEnv(key string, fallback time.Duration) (time.Duration, error) {
+	raw := value(key, "")
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive Go duration (e.g. 30s, 2m)", key)
+	}
+	return d, nil
+}
+
+// parseRings reads DISPATCH_RINGS_KM: comma-separated kilometres, searched
+// outwards in order for the nearest rider (section 7).
+func parseRings(raw string) ([]float64, error) {
+	rings := make([]float64, 0, strings.Count(raw, ",")+1)
+	for _, part := range strings.Split(raw, ",") {
+		km, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil || km <= 0 || km > 500 {
+			return nil, errors.New("DISPATCH_RINGS_KM must be kilometres between 0 and 500, comma-separated")
+		}
+		rings = append(rings, km)
+	}
+	if len(rings) == 0 {
+		return nil, errors.New("DISPATCH_RINGS_KM must list at least one radius")
+	}
+	return rings, nil
 }
