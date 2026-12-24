@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/geo"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 )
 
@@ -30,8 +31,13 @@ var (
 	ErrConcurrentChange = errors.New("order changed under the transition")
 )
 
-// DefaultPrepTime defines promised_at = created_at + 15 min (section 8).
+// DefaultPrepTime is the kitchen's prep time; promised_at also counts
+// travel and a buffer on top of it (section 8, decision 17).
 const DefaultPrepTime = 15 * time.Minute
+
+// PromiseBuffer pads promised_at past prep and travel, so a rider who
+// arrives exactly as computed is on time, not already late.
+const PromiseBuffer = 5 * time.Minute
 
 type Service struct {
 	db *pgxpool.Pool
@@ -90,6 +96,20 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 			drop = &Drop{Lat: *lat, Lng: *lng}
 		}
 
+		// promised_at counts prep, road travel from the restaurant and a
+		// buffer: prep alone marked nearly every order late
+		var restLat, restLng float64
+		if err := tx.QueryRow(ctx,
+			`SELECT lat, lng FROM restaurants WHERE id = $1`, in.RestaurantID).
+			Scan(&restLat, &restLng); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrRestaurantGone
+			}
+			return fmt.Errorf("load restaurant: %w", err)
+		}
+		travel := geo.TravelTime(geo.DistanceM(restLat, restLng, drop.Lat, drop.Lng))
+		promise := DefaultPrepTime + travel + PromiseBuffer
+
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `
 			INSERT INTO orders (customer_id, restaurant_id, idempotency_key,
@@ -100,7 +120,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 			RETURNING id`,
 			in.CustomerID, in.RestaurantID, key, digest,
 			in.Items, formatCents(total), drop.Lat, drop.Lng,
-			fmt.Sprintf("%d seconds", int64(DefaultPrepTime/time.Second))).Scan(&id)
+			fmt.Sprintf("%d seconds", int64(promise/time.Second))).Scan(&id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			// a concurrent or earlier request used this key: compare hashes

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/geo"
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 )
@@ -168,9 +169,21 @@ func TestCreateOrderPersistsEverything(t *testing.T) {
 		t.Fatalf("delivery = (%v, %v), want the customer's stored location (%v, %v)",
 			order.DeliveryLat, order.DeliveryLng, lat, lng)
 	}
-	within := 14*time.Minute < time.Until(order.PromisedAt) && time.Until(order.PromisedAt) < 16*time.Minute
-	if !within {
-		t.Fatalf("promised_at is %v away, want ~15 minutes", time.Until(order.PromisedAt))
+	// the promise covers prep, road travel to the drop and a buffer
+	// (decision 17); the drop defaulted to the customer's location
+	var restLat, restLng float64
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT lat, lng FROM restaurants WHERE id = $1`, env.restaurant.ID).
+		Scan(&restLat, &restLng); err != nil {
+		t.Fatalf("load restaurant location: %v", err)
+	}
+	promise := orders.DefaultPrepTime +
+		geo.TravelTime(geo.DistanceM(restLat, restLng, lat, lng)) +
+		orders.PromiseBuffer
+	until := time.Until(order.PromisedAt)
+	if until < promise-30*time.Second || until > promise+30*time.Second {
+		t.Fatalf("promised_at is %v away, want ~%v (prep + travel + buffer)",
+			until, promise)
 	}
 	if len(order.Items) != 2 || order.Items[0].Name != "Biryani" || order.Items[0].Qty != 2 {
 		t.Fatalf("items = %+v", order.Items)
