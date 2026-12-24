@@ -53,6 +53,10 @@ type RegisterInput struct {
 	Password string
 	Name     string
 	Role     Role
+	// Lat and Lng are the optional registration location for customers and
+	// restaurants; nil means the configured defaults.
+	Lat *float64
+	Lng *float64
 }
 
 type LoginResult struct {
@@ -108,7 +112,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (uuid.UUID, er
 			}
 			return fmt.Errorf("insert user: %w", err)
 		}
-		return s.insertProfile(ctx, tx, id, in.Name, in.Role)
+		return s.insertProfile(ctx, tx, id, in.Name, in.Role, in.Lat, in.Lng)
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -116,17 +120,19 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (uuid.UUID, er
 	return id, nil
 }
 
-func (s *Service) insertProfile(ctx context.Context, tx pgx.Tx, id uuid.UUID, name string, role Role) error {
+// insertProfile writes the role row; customers and restaurants may carry a
+// location, riders never do (their location lives in Redis).
+func (s *Service) insertProfile(ctx context.Context, tx pgx.Tx, id uuid.UUID, name string, role Role, lat, lng *float64) error {
 	var err error
 	switch role {
 	case RoleCustomer:
 		_, err = tx.Exec(ctx,
 			`INSERT INTO customers (id, name, lat, lng) VALUES ($1, $2, $3, $4)`,
-			id, name, s.defaults.Lat, s.defaults.Lng)
+			id, name, deref(lat, s.defaults.Lat), deref(lng, s.defaults.Lng))
 	case RoleRestaurant:
 		_, err = tx.Exec(ctx,
 			`INSERT INTO restaurants (id, name, lat, lng) VALUES ($1, $2, $3, $4)`,
-			id, name, s.defaults.Lat, s.defaults.Lng)
+			id, name, deref(lat, s.defaults.Lat), deref(lng, s.defaults.Lng))
 	case RoleRider:
 		_, err = tx.Exec(ctx,
 			`INSERT INTO riders (id, capacity) VALUES ($1, $2)`, id, s.defaults.RiderCapacity)
@@ -137,6 +143,13 @@ func (s *Service) insertProfile(ctx context.Context, tx pgx.Tx, id uuid.UUID, na
 		return fmt.Errorf("insert %s profile: %w", role, err)
 	}
 	return nil
+}
+
+func deref(value *float64, fallback float64) float64 {
+	if value != nil {
+		return *value
+	}
+	return fallback
 }
 
 // Login verifies the password and issues a JWT.

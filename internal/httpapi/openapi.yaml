@@ -446,6 +446,11 @@ components:
         password: { type: string, minLength: 8, maxLength: 72 }
         role: { type: string, enum: [customer, restaurant, rider] }
         name: { type: string, minLength: 1, maxLength: 200 }
+        lat:
+          type: number
+          description: optional location for customers and restaurants
+            (both coordinates, in range); riders reject location fields
+        lng: { type: number }
     Order:
       type: object
       required: [id, customer_id, restaurant_id, status, payment_status, items, total, delivery_lat, delivery_lng, promised_at, created_at, updated_at]

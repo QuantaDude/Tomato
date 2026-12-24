@@ -11,10 +11,12 @@ import (
 )
 
 type registerRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Role     string `json:"role"`
-	Name     string `json:"name"`
+	Email    string   `json:"email"`
+	Password string   `json:"password"`
+	Role     string   `json:"role"`
+	Name     string   `json:"name"`
+	Lat      *float64 `json:"lat"`
+	Lng      *float64 `json:"lng"`
 }
 
 type registerResponse struct {
@@ -61,6 +63,18 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if role != auth.RoleCustomer && role != auth.RoleRestaurant && role != auth.RoleRider {
 		fields = append(fields, "role")
 	}
+	// optional location, customers and restaurants only: both coordinates,
+	// in range; a rider's location lives in Redis and is rejected here
+	if req.Lat != nil || req.Lng != nil {
+		badLocation := role == auth.RoleRider || req.Lat == nil || req.Lng == nil
+		if !badLocation &&
+			(*req.Lat < -90 || *req.Lat > 90 || *req.Lng < -180 || *req.Lng > 180) {
+			badLocation = true
+		}
+		if badLocation {
+			fields = append(fields, "lat", "lng")
+		}
+	}
 	if len(fields) > 0 {
 		writeError(w, r, http.StatusBadRequest, "validation_failed",
 			"request body failed validation", map[string]any{"fields": fields})
@@ -69,6 +83,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 
 	id, err := s.authService.Register(r.Context(), auth.RegisterInput{
 		Email: req.Email, Password: req.Password, Name: req.Name, Role: role,
+		Lat: req.Lat, Lng: req.Lng,
 	})
 	switch {
 	case errors.Is(err, auth.ErrEmailTaken):
