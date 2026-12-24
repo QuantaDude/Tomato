@@ -16,6 +16,22 @@ import (
 	"github.com/quantadude/tomato/internal/riders"
 )
 
+// workerRedisDB reads the shared worker-test logical database. The
+// integration tests need the number itself, because worker.Run takes it
+// in the config.
+func workerRedisDB(t *testing.T) int {
+	t.Helper()
+	db := 12
+	if raw := os.Getenv("TEST_WORKER_REDIS_DB"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			t.Fatalf("TEST_WORKER_REDIS_DB = %q: must be a non-negative integer", raw)
+		}
+		db = parsed
+	}
+	return db
+}
+
 // openTestRedis connects to a dedicated logical database (default 12) so
 // the worker tests never touch db 0, the seed tests' db 15 or the riders
 // tests' db 14.
@@ -25,14 +41,7 @@ func openTestRedis(t *testing.T) *goredis.Client {
 	if addr == "" {
 		t.Skip("REDIS_ADDR not set; skipping Redis test")
 	}
-	db := 12
-	if raw := os.Getenv("TEST_WORKER_REDIS_DB"); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 0 {
-			t.Fatalf("TEST_WORKER_REDIS_DB = %q: must be a non-negative integer", raw)
-		}
-		db = parsed
-	}
+	db := workerRedisDB(t)
 	ctx := context.Background()
 	client, err := redisplatform.Open(ctx, addr, "", db)
 	if err != nil {
