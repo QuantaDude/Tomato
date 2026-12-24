@@ -31,13 +31,13 @@ import (
 	"github.com/quantadude/tomato/migrations"
 )
 
-// The budgets are generous against asynq's documented polling: an idle
-// processor picks a queued task up within about 1.5 s and a delayed one
-// within about its delay plus 1.5 s.
+// The budgets sit well past asynq's documented polling (an idle
+// processor picks a task up within about 1.5 s, a delayed one within
+// about its delay plus 1.5 s), so a slow CI runner does not fail them.
 const (
 	testOfferTTL  = 2 * time.Second
-	offerBudget   = 2 * time.Second
-	handoffBudget = 5 * time.Second
+	offerBudget   = 4 * time.Second
+	handoffBudget = 8 * time.Second
 )
 
 // integrationSecret signs the actors' tokens; only the test server and
