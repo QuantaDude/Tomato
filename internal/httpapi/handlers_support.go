@@ -13,8 +13,8 @@ import (
 	"github.com/quantadude/tomato/internal/support"
 )
 
-// maxQuestionRunes caps the question (brief's M7): 500 characters.
-const maxQuestionRunes = 500
+// maxQuestionRunes caps the question (DECISIONS 72): 2000 characters.
+const maxQuestionRunes = 2000
 
 // askRequest is POST /api/support/ask's body (section 10): the question
 // and an optional order_id.

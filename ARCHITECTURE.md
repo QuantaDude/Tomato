@@ -324,7 +324,7 @@ Payment does not move the order to ACCEPTED. The restaurant does that, and gets 
 
 ## 10. AI support
 
-`POST /api/support/ask` takes `{"question":"...","order_id":"..."}`, with `order_id` optional. The question is capped at 500 characters. With no `order_id` the target is the customer's newest active order, else their newest order; a named order that is missing answers 404 and another customer's answers 403, exactly like `GET /api/orders/:id`. A customer with no order gets the template's no-orders sentence and null fields, still 200.
+`POST /api/support/ask` takes `{"question":"...","order_id":"..."}`, with `order_id` optional. The question is capped at 2000 characters (DECISIONS 72). With no `order_id` the target is the customer's newest active order, else their newest order; a named order that is missing answers 404 and another customer's answers 403, exactly like `GET /api/orders/:id`. A customer with no order gets the template's no-orders sentence and null fields, still 200.
 
 **The model.** The model is Google Gemini through the official Go SDK (`google.golang.org/genai` v1.85.0), via the **Interactions API** (`client.Interactions.Create`) — the SDK recommends it as the primary interface and its Go support is stable; `generateContent` stays the documented fallback. `LLM_MODEL` picks the model (default `gemini-3.5-flash-lite`); `LLM_API_KEY` is optional, and no key means template answers only while the app still boots. The key is never logged. `store: false` on every interaction turns server-side storage off, and the loop is stateless: the full step history travels with each round, so nothing needs to persist.
 

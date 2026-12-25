@@ -24,7 +24,7 @@ carrying the order id, the status and the ETA (`eta`, `eta_seconds`,
 the amount against the total and records `REFUND_REQUIRED` for a
 cancelled order.
 AI support is live too: `POST /api/support/ask` (customer only, question
-capped at 500 characters) answers "where is my order?" and "why is it
+capped at 2000 characters) answers "where is my order?" and "why is it
 late?" from real order data through tool calls — `list_my_orders`,
 `get_order`, `get_order_timeline`, `get_eta` (the same estimate the
 tracking stream reports) and `classify_delay` — with every tool bound to

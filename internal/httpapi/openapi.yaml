@@ -383,7 +383,7 @@ paths:
     post:
       summary: Ask an order support question grounded in live order data
       description: |
-        Customer-only. The question is at most 500 characters; an omitted
+        Customer-only. The question is at most 2000 characters; an omitted
         `order_id` targets the newest active order, else the newest order.
         A named order that is missing answers 404 and another customer's
         answers 403, exactly like GET /api/orders/{id}. The response's
@@ -404,7 +404,7 @@ paths:
                 order_id: { type: string, format: uuid }
                 question:
                   type: string
-                  maxLength: 500
+                  maxLength: 2000
                   minLength: 1
       responses:
         '200':

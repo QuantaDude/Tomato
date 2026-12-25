@@ -79,11 +79,11 @@ func purgePlantedSupportOrders(t *testing.T, pool *pgxpool.Pool) {
 	ctx := context.Background()
 	for _, stmt := range []string{
 		`DELETE FROM order_events WHERE order_id IN
-		   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
+                   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
 		`DELETE FROM payment_events WHERE order_id IN
-		   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
+                   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
 		`DELETE FROM offers WHERE order_id IN
-		   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
+                   (SELECT id FROM orders WHERE idempotency_key LIKE 'support-%')`,
 		`DELETE FROM orders WHERE idempotency_key LIKE 'support-%'`,
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
@@ -345,8 +345,8 @@ func TestSupportAskValidation(t *testing.T) {
 		fields []string
 	}{
 		{"empty question", `{"question":""}`, []string{"question"}},
-		{"question over 500 characters",
-			fmt.Sprintf(`{"question":%q}`, strings.Repeat("why ", 200)), []string{"question"}},
+		{"question over 2000 characters",
+			fmt.Sprintf(`{"question":%q}`, strings.Repeat("why ", 501)), []string{"question"}},
 		{"order_id not a uuid", `{"question":"hi","order_id":"nope"}`, []string{"order_id"}},
 	}
 	for _, tc := range cases {
@@ -360,11 +360,11 @@ func TestSupportAskValidation(t *testing.T) {
 			t.Errorf("%s: code = %s, want validation_failed", tc.name, envelope.Code)
 		}
 	}
-	// 500 characters still passes
+	// 2000 characters still passes
 	recorder := env.ask(t, token,
-		fmt.Sprintf(`{"question":%q}`, strings.Repeat("a", 500)))
+		fmt.Sprintf(`{"question":%q}`, strings.Repeat("a", 2000)))
 	if recorder.Code != http.StatusOK {
-		t.Errorf("a 500-character question should pass, got %d", recorder.Code)
+		t.Errorf("a 2000-character question should pass, got %d", recorder.Code)
 	}
 }
 
@@ -434,14 +434,14 @@ func TestAdminDelaysListsLateOrders(t *testing.T) {
 	late := env.placedOrder(t)
 	if _, err := env.pool.Exec(context.Background(),
 		`UPDATE orders SET payment_status = 'SUCCEEDED', status = 'ACCEPTED',
-			updated_at = now() WHERE id = $1`, late.ID); err != nil {
+                        updated_at = now() WHERE id = $1`, late.ID); err != nil {
 		t.Fatalf("advance the second order: %v", err)
 	}
 	env.makeLate(t, late.ID, 30)
 	if _, err := env.pool.Exec(context.Background(), `
-		INSERT INTO order_events (order_id, event_type, actor_id, payload, created_at)
-		VALUES ($1, 'status_changed', $2, '{"from":"PLACED","to":"ACCEPTED"}'::jsonb,
-			now() - interval '40 minutes')`, late.ID, env.restaurant.ID); err != nil {
+                INSERT INTO order_events (order_id, event_type, actor_id, payload, created_at)
+                VALUES ($1, 'status_changed', $2, '{"from":"PLACED","to":"ACCEPTED"}'::jsonb,
+                        now() - interval '40 minutes')`, late.ID, env.restaurant.ID); err != nil {
 		t.Fatalf("plant the accepted event: %v", err)
 	}
 	// an on-time order that must never be listed
