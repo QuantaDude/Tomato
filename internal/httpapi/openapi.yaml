@@ -4,7 +4,10 @@ info:
   version: 0.4.0
   description: Order dispatch and live rider tracking backend. Implementation is in progress.
 servers:
+  - url: https://roop-dev.space
+    description: Production
   - url: http://localhost:8080
+    description: Local development
 security:
   - bearerAuth: []
 paths:
