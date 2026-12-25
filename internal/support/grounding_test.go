@@ -36,6 +36,18 @@ func TestGroundingStatusClaims(t *testing.T) {
 		{"the real status named is fine", "Your order is ready and the rider is on the way.", orders.StatusReady, false},
 		{"delivery as a noun is not the status", "The estimated delivery time is 18:12.", orders.StatusReady, false},
 		{"no status words at all", "The kitchen is still preparing your food.", orders.StatusAccepted, false},
+		{"future tense delivered is not a claim", "Everything looks fine — your order will be delivered around 7 pm.", orders.StatusPickedUp, false},
+		{"expected to be delivered is not a claim", "It is expected to be delivered in about ten minutes.", orders.StatusPickedUp, false},
+		{"going to be delivered is not a claim", "Your order is going to be delivered by 7:15.", orders.StatusPickedUp, false},
+		{"negated with not is not a claim", "Your order has not been delivered yet.", orders.StatusPickedUp, false},
+		{"negated with hasn't is not a claim", "It hasn't been delivered so far.", orders.StatusPickedUp, false},
+		{"negated with never is not a claim", "Your order was never delivered, sorry.", orders.StatusPickedUp, false},
+		{"future perfect is not a claim", "By then it will have been delivered.", orders.StatusPickedUp, false},
+		{"progressive is not the completed status", "Your food is being delivered right now.", orders.StatusPickedUp, false},
+		{"conditional once is not a claim", "Once delivered, you'll get a text.", orders.StatusPickedUp, false},
+		{"not picked up is not a claim", "The rider hasn't picked up your order yet.", orders.StatusReady, false},
+		{"a negation about another word keeps the claim", "It was not late; it was delivered on time.", orders.StatusPickedUp, true},
+		{"a real false claim still contradicts", "Good news: your order was delivered a minute ago.", orders.StatusAccepted, true},
 	}
 	for _, tc := range cases {
 		order := groundingOrder(tc.status, promised)
