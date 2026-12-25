@@ -117,6 +117,10 @@ func (s *Server) trackOrder(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.sseShutdown:
+			// the server is draining: end now, so Shutdown returns
+			// promptly instead of waiting out the stream
+			return
 		case <-ticker.C:
 			// the periodic re-read is the safety net for lost pub/sub;
 			// a failed read logs (unless the client is already gone)

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -50,6 +51,10 @@ type Server struct {
 	log               *slog.Logger
 	router            chi.Router
 	heartbeatInterval time.Duration
+	// sseShutdown closes when the surrounding http.Server starts
+	// shutting down, waking every open track stream (section 8)
+	sseShutdown     chan struct{}
+	sseShutdownOnce sync.Once
 }
 
 func NewServer(deps Dependencies) *Server {
@@ -70,6 +75,7 @@ func NewServer(deps Dependencies) *Server {
 		tracking:     trackingService,
 		enqueue:      deps.Enqueue,
 		log:          deps.Logger,
+		sseShutdown:  make(chan struct{}),
 	}
 	if server.log == nil {
 		server.log = slog.Default()
@@ -122,6 +128,16 @@ func NewServer(deps Dependencies) *Server {
 }
 
 func (s *Server) Handler() http.Handler { return s.router }
+
+// RegisterOnShutdown wires the open SSE streams to the HTTP server's
+// shutdown path: the hook closes the streams' wake channel, so every
+// track stream ends and Shutdown returns promptly (section 8).
+func (s *Server) RegisterOnShutdown(srv *http.Server) {
+	srv.RegisterOnShutdown(func() {
+		// Once guards a double Shutdown and a second registration
+		s.sseShutdownOnce.Do(func() { close(s.sseShutdown) })
+	})
+}
 
 // installMiddleware configures the shared stack on a router: RequestID, the
 // envelope-writing recoverer, and the envelope 404/405 handlers, so every

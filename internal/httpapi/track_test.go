@@ -97,7 +97,11 @@ func newStreamEnv(t *testing.T) *streamEnv {
 		Logger:    slog.New(slog.NewTextHandler(logs, nil)),
 	})
 	server.heartbeatInterval = 25 * time.Millisecond
-	ts := httptest.NewServer(server.Handler())
+	ts := httptest.NewUnstartedServer(server.Handler())
+	// the SSE streams must wake when this server shuts down, the same
+	// wiring cmd/api installs on its own http.Server
+	server.RegisterOnShutdown(ts.Config)
+	ts.Start()
 	t.Cleanup(ts.Close)
 
 	provisioner := auth.NewService(pool, []byte(unitTestSecret), auth.Defaults{
@@ -578,6 +582,34 @@ func assertETAPair(t *testing.T, what string, seconds, minutes int64) {
 	if minutes*60 < seconds || minutes*60 >= seconds+60 {
 		t.Fatalf("%s: eta_minutes = %d, want ceil of eta_seconds %d", what, minutes, seconds)
 	}
+}
+
+// TestTrackStreamEndsPromptlyOnServerShutdown pins the shutdown half
+// of the stream contract: a live, idle stream must not hold Shutdown
+// hostage — the RegisterOnShutdown channel wakes the handler early.
+func TestTrackStreamEndsPromptlyOnServerShutdown(t *testing.T) {
+	env := newStreamEnv(t)
+	order := env.readyOrder(t)
+	stream := env.openStream(t,
+		"/api/orders/"+order.ID.String()+"/track", env.customer.Token)
+	stream.nextEvent(t, "snapshot", "the snapshot before shutdown")
+
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		done <- env.ts.Config.Shutdown(ctx)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Shutdown with an open stream: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown blocked on the open stream for 2 s")
+	}
+	// the client sees the stream end without a terminal event
+	stream.waitClosed(t, streamBudget)
 }
 
 // TestTrackStreamOnATerminalOrderIsSnapshotThenClose pins the reconnect

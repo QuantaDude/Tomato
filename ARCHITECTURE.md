@@ -286,6 +286,7 @@ sequenceDiagram
 - Each client has a buffered channel. Old locations may be dropped, but status changes are never dropped.
 - Disable the server write timeout and chi's `Timeout` and compression middleware on this route.
 - Browser `EventSource` cannot set headers, so also accept `?access_token=` here and keep it out of logs.
+- The stream ends promptly on server shutdown: the `http.Server`'s `RegisterOnShutdown` closes a channel the stream loop selects on, so `Shutdown` never waits out a delivery-long stream.
 
 **ETA** uses straight-line (haversine) distance × 1.3 road factor ÷ 20 km/h.
 

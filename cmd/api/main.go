@@ -122,6 +122,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	// open SSE streams wake on this hook and end, so Shutdown
+	// returns promptly instead of waiting out a delivery-long stream
+	api.RegisterOnShutdown(server)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
