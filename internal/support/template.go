@@ -29,12 +29,14 @@ func asksWhyLate(question string) bool {
 }
 
 // answerView is everything a template sentence is built from: only
-// server-known fields, never model output.
+// server-known fields, never model output. Loc is the display zone
+// (DECISIONS 75); a nil Loc renders UTC.
 type answerView struct {
 	Order  *orders.Order
 	ETA    *time.Time
 	Report DelayReport
 	Now    time.Time
+	Loc    *time.Location
 }
 
 // templateAnswer renders the deterministic fallback (section 10): real
@@ -48,12 +50,12 @@ func templateAnswer(question string, view answerView) string {
 	if asksWhyLate(question) {
 		return lateTemplate(*view.Order, view)
 	}
-	return whereTemplate(*view.Order, view.ETA)
+	return whereTemplate(*view.Order, view.ETA, view.Loc)
 }
 
 // whereTemplate answers "where is my order?": status-led, one plain
 // sentence per status, plus the ETA when one exists.
-func whereTemplate(order orders.Order, eta *time.Time) string {
+func whereTemplate(order orders.Order, eta *time.Time, loc *time.Location) string {
 	var body string
 	switch order.Status {
 	case orders.StatusPlaced:
@@ -81,7 +83,7 @@ func whereTemplate(order orders.Order, eta *time.Time) string {
 	default:
 		body = "Your order is currently " + string(order.Status) + "."
 	}
-	return body + etaClause(eta)
+	return body + etaClause(eta, loc)
 }
 
 // lateTemplate answers "why is it late?": lateness-led. An order that is
@@ -92,7 +94,7 @@ func lateTemplate(order orders.Order, view answerView) string {
 	case orders.StatusDelivered:
 		if order.UpdatedAt.After(order.PromisedAt) {
 			return "Your order was delivered, later than the promised time of " +
-				clock(order.PromisedAt) + " — we're sorry about that."
+				clock(order.PromisedAt, view.Loc) + " — we're sorry about that."
 		}
 		return "Your order was delivered within the promised time."
 	case orders.StatusCancelled:
@@ -101,7 +103,7 @@ func lateTemplate(order orders.Order, view answerView) string {
 	}
 	if !view.Report.Late {
 		text := "Your order isn't late. The promised delivery time is " +
-			clock(order.PromisedAt) + ", and the current status is " + string(order.Status) + "."
+			clock(order.PromisedAt, view.Loc) + ", and the current status is " + string(order.Status) + "."
 		if view.ETA != nil && view.ETA.After(order.PromisedAt.Add(LateGrace)) {
 			text += fmt.Sprintf(
 				" The current estimate is past the promise, though: we expect it about %d minutes late.",
@@ -112,12 +114,12 @@ func lateTemplate(order orders.Order, view answerView) string {
 	minutes := int(view.Report.Lateness.Minutes())
 	text := fmt.Sprintf(
 		"Your order is running about %d minutes past the promised time of %s. Current status: %s.",
-		minutes, clock(order.PromisedAt), order.Status)
+		minutes, clock(order.PromisedAt, view.Loc), order.Status)
 	text += " Reason: " + string(view.Report.Reason) + " — " +
 		reasonPhrase(view.Report.Reason) + "."
 	if view.ETA != nil {
 		text += fmt.Sprintf(" Current estimate: %s (about %d minutes from now).",
-			clock(*view.ETA), int(view.ETA.Sub(view.Now).Minutes()+0.5))
+			clock(*view.ETA, view.Loc), int(view.ETA.Sub(view.Now).Minutes()+0.5))
 	} else {
 		text += " We don't have a new estimate right now."
 	}
@@ -137,11 +139,11 @@ func refundNote(order orders.Order) string {
 }
 
 // etaClause appends the estimated delivery time to a status sentence.
-func etaClause(eta *time.Time) string {
+func etaClause(eta *time.Time, loc *time.Location) string {
 	if eta == nil {
 		return " An estimated delivery time isn't available right now."
 	}
-	return fmt.Sprintf(" Estimated delivery: %s.", clock(*eta))
+	return fmt.Sprintf(" Estimated delivery: %s.", clock(*eta, loc))
 }
 
 // reasonPhrase explains one reason in one plain clause (DECISIONS 65).
@@ -165,8 +167,11 @@ func reasonPhrase(reason Reason) string {
 	return "the reason is " + string(reason)
 }
 
-// clock renders a timestamp as HH:MM, the way support sentences quote
-// times (DECISIONS 68).
-func clock(at time.Time) string {
-	return at.Format("15:04")
+// clock renders a timestamp as HH:MM in the display zone, the way
+// support sentences quote times (DECISIONS 68, 75); nil renders UTC.
+func clock(at time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return at.In(loc).Format("15:04")
 }

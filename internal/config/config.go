@@ -8,6 +8,10 @@ import (
 	"strings"
 	"time"
 
+	// tzdata is embedded so APP_TIMEZONE resolves in minimal containers
+	// that ship no /usr/share/zoneinfo (DECISIONS 75).
+	_ "time/tzdata"
+
 	"github.com/quantadude/tomato/internal/support"
 )
 
@@ -31,6 +35,7 @@ type Config struct {
 	DispatchMaxWait      time.Duration
 	EvalEnabled          bool
 	RunWorker            bool
+	Timezone             *time.Location
 	LogLevel             string
 	LLMAPIKey            string
 	LLMModel             string
@@ -44,6 +49,9 @@ const (
 	// to boot rather than authenticate strangers with known credentials.
 	DefaultAdminPassword = "admin-change-me-1234"
 	PublishedJWTSecret   = "local-development-secret-change-this-before-deploying-123456"
+	// DefaultTimezone is the zone support answers quote times in
+	// (DECISIONS 75): the deployment's own clock.
+	DefaultTimezone = "Asia/Kolkata"
 )
 
 // IsDevelopmentEnv reports whether an APP_ENV spelling means development or
@@ -137,6 +145,15 @@ func Load() (Config, error) {
 	if strings.ContainsAny(cfg.LLMModel, " \t\n\r/") {
 		return Config{}, errors.New("LLM_MODEL must be a model id without whitespace or slashes")
 	}
+
+	// the display zone for support times; tzdata is embedded, so any
+	// IANA name resolves even in a scratch container (DECISIONS 75)
+	timezone := value("APP_TIMEZONE", DefaultTimezone)
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return Config{}, fmt.Errorf("APP_TIMEZONE must be an IANA time zone name, got %q", timezone)
+	}
+	cfg.Timezone = loc
 
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")

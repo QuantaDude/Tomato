@@ -619,6 +619,81 @@ func TestAskPromptInjectionCannotFakeAStatus(t *testing.T) {
 	}
 }
 
+// mustLoadZone loads one IANA zone for the display-zone tests.
+func mustLoadZone(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatalf("load %s: %v", name, err)
+	}
+	return loc
+}
+
+// The display zone (DECISIONS 75): the model reads +05:30 timestamps,
+// its IST answer agrees with the anchors, the round carries the zone
+// name, the template quotes the IST clock, and the API fields stay the
+// server's own instants.
+func TestAskTimesInTheDisplayZone(t *testing.T) {
+	kolkata := mustLoadZone(t, "Asia/Kolkata")
+	env := newSupportEnv(t)
+	order := env.plantOrder(t, orderSeed{
+		status: orders.StatusAccepted, payment: orders.PaymentSucceeded,
+		promisedIn: 15 * time.Minute, acceptedIn: 5 * time.Minute,
+	})
+	etaAt, ok := env.service.eta(context.Background(), order)
+	if !ok {
+		t.Fatal("the planted order should carry an estimate")
+	}
+	answer := fmt.Sprintf(
+		"Your order is ACCEPTED and the kitchen is preparing it; estimated delivery around %s.",
+		etaAt.In(kolkata).Format("15:04"))
+	model := &fakeModel{rounds: []*interactions.Interaction{
+		interaction(t, "i1", callStep("c1", "get_order",
+			fmt.Sprintf(`{"order_id":%q}`, order.ID.String()))),
+		interaction(t, "i2", outputStep(answer)),
+	}}
+	env.service = NewService(env.pool, env.redis, Settings{
+		ETA: env.service.eta, Model: model, Location: kolkata,
+	})
+	result, err := env.service.Ask(context.Background(), AskInput{
+		Question: "where is my order?", CustomerID: env.customer.ID,
+	})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if result.Source != SourceModel {
+		t.Fatalf("source = %s, want model: the IST answer must agree with the anchors (answer %q)",
+			result.Source, result.Answer)
+	}
+	if got := model.calls[0].Timezone; got != "Asia/Kolkata" {
+		t.Errorf("the round's timezone = %q, want Asia/Kolkata", got)
+	}
+	results := functionResults(t, model.calls[1])
+	if len(results) != 1 {
+		t.Fatalf("second round carried %d results, want 1", len(results))
+	}
+	if promised, _ := results[0]["promised_at"].(string); !strings.Contains(promised, "+05:30") {
+		t.Errorf("get_order promised_at = %q, want a +05:30 offset", promised)
+	}
+	// the service prices the estimate once per call: microseconds drift
+	if result.ETA == nil || result.ETA.Sub(etaAt) > time.Second {
+		t.Errorf("eta = %v, want the tracking estimate %v as the API field", result.ETA, etaAt)
+	}
+
+	// the template quotes the same zone when it answers
+	env.service = NewService(env.pool, env.redis, Settings{ETA: env.service.eta, Location: kolkata})
+	fallback, err := env.service.Ask(context.Background(), AskInput{
+		Question: "where is my order?", CustomerID: env.customer.ID,
+	})
+	if err != nil {
+		t.Fatalf("template Ask: %v", err)
+	}
+	wantClock := etaAt.In(kolkata).Format("15:04")
+	if !strings.Contains(fallback.Answer, wantClock) {
+		t.Errorf("template answer %q should quote the %s clock", fallback.Answer, wantClock)
+	}
+}
+
 // anotherCustomersOrder plants an order owned by a second customer, so
 // a foreign order exists without a second full environment.
 func (e *supportEnv) anotherCustomersOrder(t *testing.T) (auth.Actor, orders.Order) {

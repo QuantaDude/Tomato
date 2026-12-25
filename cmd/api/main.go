@@ -105,7 +105,8 @@ func main() {
 	// no LLM key means template answers only; the app still boots
 	// (section 10). A failed client build degrades the same way: the
 	// key itself is never logged.
-	supportSettings := support.Settings{ETA: trackingService.ETA}
+	// the display zone support quotes times in (DECISIONS 75)
+	supportSettings := support.Settings{ETA: trackingService.ETA, Location: cfg.Timezone}
 	if cfg.LLMAPIKey != "" {
 		// background, not startupCtx: that context is already cancelled
 		// by the time the API wires its services, and the client builder

@@ -35,10 +35,12 @@ var clockPattern = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\
 
 // answerContradicts reports whether the model's answer disagrees with
 // the server's own reads: a status the order is not in, or a clock time
-// that is neither the ETA nor the promised time.
-func answerContradicts(answer string, order *orders.Order, eta *time.Time, now time.Time) bool {
+// that is neither the ETA nor the promised time. Times are judged in
+// the display zone (DECISIONS 75).
+func answerContradicts(answer string, order *orders.Order, eta *time.Time,
+	loc *time.Location) bool {
 	return wrongStatusClaimed(answer, order.Status) ||
-		wrongTimeStated(answer, order, eta)
+		wrongTimeStated(answer, order, eta, loc)
 }
 
 // guardWords is how many words before a status word the cue scan walks.
@@ -135,7 +137,11 @@ func clitic(word string) (string, bool) {
 // wrongTimeStated checks every clock time in the answer against the
 // anchors the server knows: the ETA and the promised time. With no ETA
 // the promised time is the only anchor.
-func wrongTimeStated(answer string, order *orders.Order, eta *time.Time) bool {
+func wrongTimeStated(answer string, order *orders.Order, eta *time.Time,
+	loc *time.Location) bool {
+	if loc == nil {
+		loc = time.UTC
+	}
 	lower := strings.ToLower(answer)
 	matches := clockPattern.FindAllStringSubmatch(lower, -1)
 	if len(matches) == 0 {
@@ -143,9 +149,11 @@ func wrongTimeStated(answer string, order *orders.Order, eta *time.Time) bool {
 	}
 	var anchors []int
 	if eta != nil {
-		anchors = append(anchors, minutesOfDay(eta.Hour(), eta.Minute()))
+		at := eta.In(loc)
+		anchors = append(anchors, minutesOfDay(at.Hour(), at.Minute()))
 	}
-	anchors = append(anchors, minutesOfDay(order.PromisedAt.Hour(), order.PromisedAt.Minute()))
+	promised := order.PromisedAt.In(loc)
+	anchors = append(anchors, minutesOfDay(promised.Hour(), promised.Minute()))
 	for _, match := range matches {
 		hour, _ := strconv.Atoi(match[1])
 		minute, _ := strconv.Atoi(match[2])

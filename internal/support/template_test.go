@@ -114,7 +114,7 @@ func TestTemplateWhereIsMyOrderPerStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		order := testOrder(tc.mutate)
-		got := whereTemplate(*order, testETA())
+		got := whereTemplate(*order, testETA(), nil)
 		for _, want := range tc.wants {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: answer %q misses %q", tc.name, got, want)
@@ -134,12 +134,12 @@ func TestTemplateWhereIsMyOrderPerStatus(t *testing.T) {
 func TestTemplateWhereMentionsETA(t *testing.T) {
 	t.Parallel()
 	order := testOrder(func(o *orders.Order) { o.Status = orders.StatusPickedUp })
-	got := whereTemplate(*order, testETA())
+	got := whereTemplate(*order, testETA(), nil)
 	if !strings.Contains(got, "Estimated delivery: 18:12") {
 		t.Fatalf("answer %q misses the 18:12 ETA clock time", got)
 	}
 	orderNoETA := testOrder(func(o *orders.Order) { o.Status = orders.StatusPickedUp })
-	got = whereTemplate(*orderNoETA, nil)
+	got = whereTemplate(*orderNoETA, nil, nil)
 	if !strings.Contains(got, "isn't available") {
 		t.Fatalf("answer %q should say no estimate is available", got)
 	}
@@ -208,6 +208,27 @@ func TestTemplateIntentRouting(t *testing.T) {
 		if strings.Contains(got, "promised delivery time") {
 			t.Errorf("where-intent %q: answer %q should be status-led", question, got)
 		}
+	}
+}
+
+// Times in the sentences follow the display zone (DECISIONS 75): the
+// same instant renders 18:45 in Kolkata and 13:15 with no zone set.
+func TestTemplateTimesInDisplayZone(t *testing.T) {
+	t.Parallel()
+	kolkata := time.FixedZone("IST", 5*3600+30*60)
+	order := testOrder(func(o *orders.Order) {
+		o.Status = orders.StatusReady
+		o.PromisedAt = time.Date(2026, 12, 25, 13, 15, 0, 0, time.UTC)
+	})
+	report := DelayReport{Reason: ReasonNoRiderAvailable, Late: true,
+		Lateness: 30 * time.Minute, Promised: order.PromisedAt, ClassifiedAt: testNow}
+	got := lateTemplate(*order, answerView{Report: report, Now: testNow, Loc: kolkata})
+	if !strings.Contains(got, "18:45") {
+		t.Fatalf("late answer %q should quote the 18:45 display-zone clock", got)
+	}
+	got = lateTemplate(*order, answerView{Report: report, Now: testNow})
+	if !strings.Contains(got, "13:15") {
+		t.Fatalf("answer %q should quote the 13:15 UTC clock with no zone set", got)
 	}
 }
 

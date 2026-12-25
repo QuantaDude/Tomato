@@ -56,7 +56,7 @@ func TestGroundingStatusClaims(t *testing.T) {
 			t.Errorf("%s: wrongStatusClaimed = %v, want %v (answer %q)",
 				tc.name, got, tc.contr, tc.answer)
 		}
-		if tc.contr && !answerContradicts(tc.answer, order, nil, testNow) {
+		if tc.contr && !answerContradicts(tc.answer, order, nil, time.UTC) {
 			t.Errorf("%s: answerContradicts should see it too", tc.name)
 		}
 	}
@@ -84,7 +84,7 @@ func TestGroundingClockTimes(t *testing.T) {
 		{"no time at all", "The rider is nearby.", &eta, false},
 	}
 	for _, tc := range cases {
-		got := wrongTimeStated(tc.answer, order, tc.eta)
+		got := wrongTimeStated(tc.answer, order, tc.eta, time.UTC)
 		if got != tc.contr {
 			t.Errorf("%s: wrongTimeStated = %v, want %v", tc.name, got, tc.contr)
 		}
@@ -117,7 +117,7 @@ func TestGroundingClockTimes12Hour(t *testing.T) {
 		{"a bare time still reads 24-hour", "Your food will arrive at 6:45.", &eta, true},
 	}
 	for _, tc := range cases {
-		got := wrongTimeStated(tc.answer, order, tc.eta)
+		got := wrongTimeStated(tc.answer, order, tc.eta, time.UTC)
 		if got != tc.contr {
 			t.Errorf("%s: wrongTimeStated = %v, want %v (answer %q)",
 				tc.name, got, tc.contr, tc.answer)
@@ -131,10 +131,10 @@ func TestGroundingClockNoonIsPm(t *testing.T) {
 	t.Parallel()
 	promised := time.Date(2026, 12, 25, 12, 2, 0, 0, time.UTC)
 	order := groundingOrder(orders.StatusPickedUp, promised)
-	if wrongTimeStated("It left the restaurant at 12:02 pm.", order, nil) {
+	if wrongTimeStated("It left the restaurant at 12:02 pm.", order, nil, time.UTC) {
 		t.Fatal("12:02 pm should read as 12:02 and agree with the promise")
 	}
-	if !wrongTimeStated("It left the restaurant at 12:02 am.", order, nil) {
+	if !wrongTimeStated("It left the restaurant at 12:02 am.", order, nil, time.UTC) {
 		t.Fatal("12:02 am reads 00:02 and must not agree with a noon promise")
 	}
 }
@@ -145,14 +145,29 @@ func TestGroundingClockWrapsMidnight(t *testing.T) {
 	eta := time.Date(2026, 12, 26, 0, 3, 0, 0, time.UTC)
 	order := groundingOrder(orders.StatusPickedUp, promised)
 	answer := "We're minutes away — expect delivery at 00:03."
-	if wrongTimeStated(answer, order, &eta) {
+	if wrongTimeStated(answer, order, &eta, time.UTC) {
 		t.Fatal("00:03 vs an 00:03 eta across midnight should agree")
 	}
 	// 12 am is midnight, not noon: only the midnight reading agrees
-	if wrongTimeStated("We are minutes away, expect delivery at 12:03 am.", order, &eta) {
+	if wrongTimeStated("We are minutes away, expect delivery at 12:03 am.", order, &eta, time.UTC) {
 		t.Fatal("12:03 am should read as 00:03 and agree with the eta")
 	}
-	if !wrongTimeStated("We are minutes away, expect delivery at 12:03 pm.", order, &eta) {
+	if !wrongTimeStated("We are minutes away, expect delivery at 12:03 pm.", order, &eta, time.UTC) {
 		t.Fatal("12:03 pm reads noon and must not agree with a 00:03 eta")
+	}
+}
+
+// Anchors are judged in the display zone (DECISIONS 75): the IST clock
+// agrees where the naive UTC digits of the same instant do not.
+func TestGroundingTimesInDisplayZone(t *testing.T) {
+	t.Parallel()
+	kolkata := time.FixedZone("IST", 5*3600+30*60)
+	promisedUTC := time.Date(2026, 12, 25, 13, 15, 0, 0, time.UTC)
+	order := groundingOrder(orders.StatusPickedUp, promisedUTC)
+	if wrongTimeStated("It was promised for 6:45 pm.", order, nil, kolkata) {
+		t.Fatal("6:45 pm reads 18:45 in the display zone and should agree")
+	}
+	if !wrongTimeStated("It was promised for 13:15.", order, nil, kolkata) {
+		t.Fatal("13:15 is the UTC clock and must not be judged as agreeing")
 	}
 }

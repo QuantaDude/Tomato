@@ -48,12 +48,14 @@ type ModelClient interface {
 }
 
 // Settings assembles a service; the zero settings still answer: no ETA
-// provider means null etas, no model means template answers only.
+// provider means null etas, no model means template answers only. A nil
+// Location means UTC.
 type Settings struct {
-	ETA    ETAProvider
-	Model  ModelClient
-	Now    func() time.Time
-	Logger *slog.Logger
+	ETA      ETAProvider
+	Model    ModelClient
+	Now      func() time.Time
+	Logger   *slog.Logger
+	Location *time.Location
 }
 
 // Service answers support questions grounded in the caller's orders.
@@ -66,6 +68,7 @@ type Service struct {
 	classifier *classifier
 	log        *slog.Logger
 	now        func() time.Time
+	loc        *time.Location
 }
 
 // NewService wires the service; nil db is a programming error caught by
@@ -79,6 +82,10 @@ func NewService(db *pgxpool.Pool, redis *goredis.Client, settings Settings) *Ser
 	if now == nil {
 		now = time.Now
 	}
+	loc := settings.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	return &Service{
 		db:     db,
 		redis:  redis,
@@ -91,6 +98,7 @@ func NewService(db *pgxpool.Pool, redis *goredis.Client, settings Settings) *Ser
 		},
 		log: logger,
 		now: now,
+		loc: loc,
 	}
 }
 
@@ -143,6 +151,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (AskResult, error) {
 	}
 	answer := templateAnswer(in.Question, answerView{
 		Order: order, ETA: eta, Report: delayReportView(report), Now: s.now(),
+		Loc: s.loc,
 	})
 	return s.resultFor(answer, order, eta, report, SourceTemplate), nil
 }
@@ -218,7 +227,7 @@ func (s *Service) modelAnswer(ctx context.Context, question string,
 	anyTool := false
 	for round := 0; ; round++ {
 		interaction, err := s.model.Create(ctx, RoundInput{
-			OrderID: order.ID.String(), Steps: history,
+			OrderID: order.ID.String(), Timezone: s.loc.String(), Steps: history,
 		})
 		if err != nil {
 			s.log.Warn("the model round failed; the template answers", "error", err)
@@ -237,7 +246,7 @@ func (s *Service) modelAnswer(ctx context.Context, question string,
 			if text == "" || !anyTool || len([]rune(text)) > MaxAnswerRunes {
 				return "", false
 			}
-			if answerContradicts(text, order, eta, s.now()) {
+			if answerContradicts(text, order, eta, s.loc) {
 				s.log.Warn("the model's answer contradicted the order; the template answers")
 				return "", false
 			}

@@ -392,7 +392,9 @@ paths:
         model path is bounded by one 8-second deadline and at most four
         tool rounds; every failure, contradiction or timeout falls back to
         the template and still answers 200. With no LLM_API_KEY the
-        template always answers.
+        template always answers. The answer text quotes times in the
+        deployment's APP_TIMEZONE (default Asia/Kolkata); the API's
+        timestamp fields stay UTC instants.
       requestBody:
         required: true
         content:

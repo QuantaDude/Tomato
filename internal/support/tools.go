@@ -134,7 +134,7 @@ func (s *Service) runTool(ctx context.Context, customerID uuid.UUID, call toolCa
 		}
 		switch name {
 		case toolGetOrder:
-			return toolResult{Value: order}
+			return toolResult{Value: s.modelOrder(order)}
 		case toolGetOrderTimeline:
 			events, err := s.timeline(ctx, order.ID)
 			if err != nil {
@@ -179,14 +179,28 @@ func (s *Service) toolListMyOrders(ctx context.Context, customerID uuid.UUID) to
 			"status":         string(status),
 			"payment_status": string(payment),
 			"total":          string(total),
-			"created_at":     created,
-			"promised_at":    promised,
+			"created_at":     created.In(s.loc),
+			"promised_at":    promised.In(s.loc),
 		}, err
 	})
 	if err != nil {
 		return toolResult{Err: toolErrorText(err)}
 	}
 	return toolResult{Value: map[string]any{"orders": list, "count": len(list)}}
+}
+
+// modelOrder copies the order with every timestamp in the display
+// zone, so the model reads the same clock the sentences quote
+// (DECISIONS 75).
+func (s *Service) modelOrder(order orders.Order) orders.Order {
+	order.PromisedAt = order.PromisedAt.In(s.loc)
+	order.CreatedAt = order.CreatedAt.In(s.loc)
+	order.UpdatedAt = order.UpdatedAt.In(s.loc)
+	if order.ReadyAt != nil {
+		ready := order.ReadyAt.In(s.loc)
+		order.ReadyAt = &ready
+	}
+	return order
 }
 
 // loadCustomerOrder loads one order and re-checks ownership: the only
@@ -219,7 +233,7 @@ func (s *Service) toolETA(ctx context.Context, order orders.Order) map[string]an
 	if minutes < 0 {
 		minutes = 0
 	}
-	view["eta"] = at
+	view["eta"] = at.In(s.loc)
 	view["eta_minutes"] = minutes
 	return view
 }
@@ -235,7 +249,7 @@ func (s *Service) delayView(order orders.Order, report DelayReport) map[string]a
 		"reason":       string(report.Reason),
 		"late":         report.Late,
 		"minutes_late": minutes,
-		"promised_at":  order.PromisedAt,
+		"promised_at":  order.PromisedAt.In(s.loc),
 		"status":       string(order.Status),
 	}
 }
@@ -264,6 +278,9 @@ func (s *Service) timeline(ctx context.Context, orderID uuid.UUID) ([]timelineEv
 	})
 	if err != nil {
 		return nil, fmt.Errorf("collect order timeline: %w", err)
+	}
+	for i := range events {
+		events[i].At = events[i].At.In(s.loc)
 	}
 	return events, nil
 }

@@ -134,6 +134,27 @@ func TestGeminiModelStoresNothingAndDeclaresTools(t *testing.T) {
 	}
 }
 
+// The round's zone reaches the system instruction, so the model knows
+// which clock its tool times are on (DECISIONS 75).
+func TestGeminiModelInstructionStatesTimezone(t *testing.T) {
+	orderID := uuid.NewString()
+	fake := &fakeGemini{bodies: []string{
+		`{"id":"i1","status":"completed","steps":[
+			{"type":"model_output","content":[{"type":"text","text":"done"}]}]}`,
+	}}
+	model := newGeminiOverFake(t, fake)
+	if _, err := model.Create(context.Background(), RoundInput{
+		OrderID: orderID, Timezone: "Asia/Kolkata",
+		Steps: userQuestionSteps("where is my order?"),
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	instruction, _ := fake.requests[0]["system_instruction"].(string)
+	if !strings.Contains(instruction, "Asia/Kolkata") {
+		t.Errorf("system instruction %q should state the display zone", instruction)
+	}
+}
+
 // userQuestionSteps wraps one question as the input history.
 func userQuestionSteps(question string) []interactions.Step {
 	return []interactions.Step{userStep(question)}

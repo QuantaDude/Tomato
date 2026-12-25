@@ -19,7 +19,7 @@ func setMinimalEnv(t *testing.T, appEnv string) {
 		"ADMIN_EMAIL", "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR",
 		"WEBHOOK_SECRET", "DEFAULT_LAT", "DEFAULT_LNG", "REDIS_DB",
 		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "RUN_WORKER", "LOG_LEVEL",
-		"LLM_API_KEY", "LLM_MODEL"} {
+		"LLM_API_KEY", "LLM_MODEL", "APP_TIMEZONE"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("APP_ENV", appEnv)
@@ -104,6 +104,35 @@ func TestLoadParsesRunWorker(t *testing.T) {
 
 // The dispatch knobs must parse, default sanely and reject nonsense:
 // they decide offer windows and the ignore cooldown (section 7).
+// The display zone for support times: an IANA name, defaulted to the
+// deployment's own clock, with tzdata embedded (DECISIONS 75).
+func TestLoadParsesTimezone(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.Timezone == nil || cfg.Timezone.String() != DefaultTimezone {
+		t.Fatalf("default zone = %v, want %s", cfg.Timezone, DefaultTimezone)
+	}
+
+	t.Setenv("APP_TIMEZONE", "Europe/Berlin")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with a custom zone: %v", err)
+	}
+	if cfg.Timezone == nil || cfg.Timezone.String() != "Europe/Berlin" {
+		t.Fatalf("zone = %v, want Europe/Berlin", cfg.Timezone)
+	}
+
+	t.Setenv("APP_TIMEZONE", "Mars/Olympus")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "APP_TIMEZONE") {
+		t.Fatalf("Load() error = %v, want it to mention APP_TIMEZONE", err)
+	}
+}
+
 func TestLoadParsesLLMSettings(t *testing.T) {
 	setMinimalEnv(t, "development")
 	t.Setenv("JWT_SECRET", realSecret)
