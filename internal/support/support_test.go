@@ -60,6 +60,12 @@ func callStep(id, name, args string) string {
 		id, name, args)
 }
 
+// thoughtStep is the signed reasoning step the Interactions models emit
+// before a tool call; stateless rounds must replay it verbatim.
+func thoughtStep(signature string) string {
+	return fmt.Sprintf(`{"type":"thought","signature":%q}`, signature)
+}
+
 func outputStep(text string) string {
 	return fmt.Sprintf(`{"type":"model_output","content":[{"type":"text","text":%q}]}`, text)
 }
@@ -216,6 +222,99 @@ func TestAskModelServesAllFiveTools(t *testing.T) {
 	}
 	if results[4]["reason"] != string(ReasonNotLate) {
 		t.Errorf("classify_delay reason = %v, want NOT_LATE", results[4]["reason"])
+	}
+}
+
+func TestAskModelReplaysEveryModelStep(t *testing.T) {
+	env, order := plantedAccepted(t, nil)
+	model := &fakeModel{rounds: []*interactions.Interaction{
+		interaction(t, "i1",
+			thoughtStep("sig-1"),
+			outputStep("Let me check the order."),
+			callStep("c1", "get_order", fmt.Sprintf(`{"order_id":%q}`, order.ID))),
+		interaction(t, "i2", outputStep("Your order is ACCEPTED and on time.")),
+	}}
+	env.service = NewService(env.pool, env.redis, Settings{
+		ETA: env.service.eta, Model: model,
+	})
+	result, err := env.service.Ask(context.Background(), AskInput{
+		Question: "where is my order?", CustomerID: env.customer.ID,
+	})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if result.Source != SourceModel {
+		t.Fatalf("source = %s, want model (answer %q)", result.Source, result.Answer)
+	}
+	if len(model.calls) != 2 {
+		t.Fatalf("model rounds = %d, want 2", len(model.calls))
+	}
+	var kinds []string
+	for _, step := range model.calls[1].Steps {
+		switch {
+		case step.UserInputStep != nil:
+			kinds = append(kinds, "user")
+		case step.ThoughtStep != nil:
+			if step.ThoughtStep.Signature == nil || *step.ThoughtStep.Signature != "sig-1" {
+				t.Fatalf("thought signature = %v, want sig-1 replayed verbatim",
+					step.ThoughtStep.Signature)
+			}
+			kinds = append(kinds, "thought")
+		case step.ModelOutputStep != nil:
+			kinds = append(kinds, "output")
+		case step.FunctionCallStep != nil:
+			kinds = append(kinds, "call")
+		case step.FunctionResultStep != nil:
+			kinds = append(kinds, "result")
+		}
+	}
+	// dropping the thought step is the production invalid_request: every
+	// model-generated step rides along, signature intact, in order
+	if got := strings.Join(kinds, " "); got != "user thought output call result" {
+		t.Fatalf("replayed steps = %q, want the user, thought, output, call and result", got)
+	}
+}
+
+func TestAskModelDispatchesNamespacedToolCalls(t *testing.T) {
+	env, order := plantedAccepted(t, nil)
+	model := &fakeModel{rounds: []*interactions.Interaction{
+		interaction(t, "i1",
+			thoughtStep("sig-1"),
+			callStep("c1", "default_api:get_order", fmt.Sprintf(`{"order_id":%q}`, order.ID))),
+		interaction(t, "i2", outputStep("Your order is ACCEPTED and on time.")),
+	}}
+	env.service = NewService(env.pool, env.redis, Settings{
+		ETA: env.service.eta, Model: model,
+	})
+	result, err := env.service.Ask(context.Background(), AskInput{
+		Question: "where is my order?", CustomerID: env.customer.ID,
+	})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if result.Source != SourceModel {
+		t.Fatalf("source = %s, want model (answer %q)", result.Source, result.Answer)
+	}
+	results := functionResults(t, model.calls[1])
+	if len(results) != 1 {
+		t.Fatalf("second round carried %d results, want 1", len(results))
+	}
+	// the namespace is stripped for dispatch: the call reached get_order
+	if results[0]["status"] != string(orders.StatusAccepted) {
+		t.Fatalf("tool result = %v, want the get_order answer of ACCEPTED", results[0])
+	}
+	sawCall := false
+	for _, step := range model.calls[1].Steps {
+		if step.FunctionCallStep != nil {
+			sawCall = true
+			if step.FunctionCallStep.Name != "default_api:get_order" {
+				t.Fatalf("the echoed call changed the model's own name form: %q",
+					step.FunctionCallStep.Name)
+			}
+		}
+	}
+	if !sawCall {
+		t.Fatal("the replayed round did not carry the model's call")
 	}
 }
 

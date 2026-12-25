@@ -77,7 +77,7 @@ func TestGeminiModelStoresNothingAndDeclaresTools(t *testing.T) {
 	orderID := uuid.NewString()
 	fake := &fakeGemini{bodies: []string{
 		`{"id":"i1","status":"completed","steps":[
-			{"type":"model_output","content":[{"type":"text","text":"done"}]}]}`,
+                        {"type":"model_output","content":[{"type":"text","text":"done"}]}]}`,
 	}}
 	model := newGeminiOverFake(t, fake)
 
@@ -179,5 +179,45 @@ func TestGeminiModelParsesToolCalls(t *testing.T) {
 	}
 	if interaction.OutputText != nil {
 		t.Errorf("a tool-call turn should not read as a final answer: %q", *interaction.OutputText)
+	}
+}
+
+// The production failure replayed at the wire: a turn that pairs the
+// signed thought step with a namespaced call must go back exactly as
+// received, or the next round is invalid_request.
+func TestGeminiModelRoundTripsThoughtSignatures(t *testing.T) {
+	fake := &fakeGemini{bodies: []string{fmt.Sprintf(
+		`{"id":"i1","status":"requires_action","steps":[%s,%s]}`,
+		thoughtStep("sig-1"),
+		callStep("c1", "default_api:"+toolGetOrder, `{"order_id":"o1"}`)),
+	}}
+	model := newGeminiOverFake(t, fake)
+	first, err := model.Create(context.Background(), RoundInput{
+		OrderID: "o1", Steps: userQuestionSteps("where is my order?"),
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	// the tool loop's replay: the model's own steps ride along verbatim
+	steps := append(userQuestionSteps("where is my order?"), modelSteps(first)...)
+	if _, err := model.Create(context.Background(), RoundInput{
+		OrderID: "o1", Steps: steps,
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if len(fake.requests) != 2 {
+		t.Fatalf("requests = %d, want 2", len(fake.requests))
+	}
+	input, _ := fake.requests[1]["input"].([]any)
+	if len(input) != 3 {
+		t.Fatalf("input steps = %d, want the question, the thought and the call", len(input))
+	}
+	thought, _ := input[1].(map[string]any)
+	if thought["type"] != "thought" || thought["signature"] != "sig-1" {
+		t.Fatalf("the replayed thought step lost its signature: %v", thought)
+	}
+	call, _ := input[2].(map[string]any)
+	if call["type"] != "function_call" || call["name"] != "default_api:get_order" {
+		t.Fatalf("the echoed call changed the model's own form: %v", call)
 	}
 }

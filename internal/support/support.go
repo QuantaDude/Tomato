@@ -248,7 +248,7 @@ func (s *Service) modelAnswer(ctx context.Context, question string,
 			return "", false
 		}
 		anyTool = true
-		history = append(history, callSteps(interaction)...)
+		history = append(history, modelSteps(interaction)...)
 		history = append(history, s.runTools(ctx, order.CustomerID, calls)...)
 	}
 }
@@ -278,14 +278,16 @@ func extractCalls(interaction *interactions.Interaction) []toolCall {
 	return calls
 }
 
-// callSteps copies the model's own function-call steps into the next
-// round's history, so the server's results have a call to answer.
-func callSteps(interaction *interactions.Interaction) []interactions.Step {
+// modelSteps copies every model-generated step of the turn into the
+// next round's history, verbatim: a replayed function call that loses
+// its signed thought step is rejected as invalid_request (DECISIONS 71).
+func modelSteps(interaction *interactions.Interaction) []interactions.Step {
 	var steps []interactions.Step
 	for _, step := range interaction.Steps {
-		if step.FunctionCallStep != nil {
-			steps = append(steps, step)
+		if step.UserInputStep != nil || step.SystemInputStep != nil {
+			continue
 		}
+		steps = append(steps, step)
 	}
 	return steps
 }

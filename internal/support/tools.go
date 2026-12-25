@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,22 +109,30 @@ func (s *Service) runTools(ctx context.Context, customerID uuid.UUID, calls []to
 	return steps
 }
 
+// toolName strips the default_api: namespace some Gemini models put
+// on function call names; the echoed steps keep the model's own form
+// and results correlate by call_id, so only dispatch normalizes.
+func toolName(name string) string {
+	return strings.TrimPrefix(name, "default_api:")
+}
+
 // runTool dispatches one call. Unknown tools answer an error the model
 // can see, so the conversation stays useful instead of wedged.
 func (s *Service) runTool(ctx context.Context, customerID uuid.UUID, call toolCall) toolResult {
-	switch call.Name {
+	name := toolName(call.Name)
+	switch name {
 	case toolListMyOrders:
 		return s.toolListMyOrders(ctx, customerID)
 	case toolGetOrder, toolGetOrderTimeline, toolGetETA, toolClassifyDelay:
 		orderID, ok := callOrderID(call)
 		if !ok {
-			return toolResult{Err: fmt.Sprintf("%s needs an order_id argument", call.Name)}
+			return toolResult{Err: fmt.Sprintf("%s needs an order_id argument", name)}
 		}
 		order, err := s.loadCustomerOrder(ctx, customerID, orderID)
 		if err != nil {
 			return toolResult{Err: toolErrorText(err)}
 		}
-		switch call.Name {
+		switch name {
 		case toolGetOrder:
 			return toolResult{Value: order}
 		case toolGetOrderTimeline:
