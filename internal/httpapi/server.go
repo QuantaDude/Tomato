@@ -43,6 +43,10 @@ type Dependencies struct {
 	// Support answers /api/support/ask and lists /api/admin/delays;
 	// nil builds the template-only service over the DB (section 10).
 	Support *support.Service
+	// AllowedOrigins is the CORS allowlist; exact origins are echoed
+	// for browser requests carrying them and preflights are answered
+	// by the middleware. Empty installs no CORS stack at all.
+	AllowedOrigins []string
 	// Enqueue sends the dispatch task after a READY commit; nil skips
 	// the fast path, which tests without a worker use.
 	Enqueue dispatch.Enqueuer
@@ -165,10 +169,14 @@ func (s *Server) RegisterOnShutdown(srv *http.Server) {
 	})
 }
 
-// installMiddleware configures the shared stack on a router: RequestID, the
-// envelope-writing recoverer, and the envelope 404/405 handlers, so every
-// failure the API produces uses the single M1 error format.
+// installMiddleware configures the shared stack on a router: the CORS
+// allowlist when set, RequestID, the envelope-writing recoverer and the
+// envelope 404/405 handlers of the single M1 error format.
 func (s *Server) installMiddleware(router chi.Router) {
+	// outermost, so 404/405 envelopes and preflights carry CORS too
+	if len(s.deps.AllowedOrigins) > 0 {
+		router.Use(CORS(s.deps.AllowedOrigins))
+	}
 	router.Use(middleware.RequestID)
 	router.Use(s.recoverer)
 	router.NotFound(s.notFound)
