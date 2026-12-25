@@ -166,6 +166,47 @@ func TestStreamAssignmentFollowsTheRiderAndPricesTheETA(t *testing.T) {
 	}
 }
 
+// TestLocationEventsETAShrinksTowardTheDrop pins the hardening rule: as
+// the rider closes on the drop, every location event's eta_seconds is
+// strictly smaller than the previous one, and the arrival floors at 0.
+func TestLocationEventsETAShrinksTowardTheDrop(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true)
+	// the food is with the rider: PICKED_UP prices rider-to-drop only
+	stream.order.Status = orders.StatusPickedUp
+	stream.lastStatus = orders.StatusPickedUp
+
+	previous := int64(math.MaxInt64)
+	for _, metres := range []float64{2000, 1000, 0} {
+		pushPing(t, stream, riders.PingEvent{
+			Lat: stream.order.DeliveryLat - meridianDegrees(metres), Lng: 77.20, Ts: 1})
+		events := stream.Drain(context.Background())
+		if len(events) != 1 || events[0].Name != eventNameLocation {
+			t.Fatalf("the ping %v m from the drop produced %v, want one location event",
+				metres, events)
+		}
+		var payload LocationEvent
+		if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+			t.Fatalf("decode location event: %v", err)
+		}
+		if payload.ETASeconds == nil || payload.ETAMinutes == nil {
+			t.Fatalf("the event %v m from the drop carries no numeric ETA: %s",
+				metres, events[0].Data)
+		}
+		if *payload.ETASeconds >= previous {
+			t.Fatalf("eta_seconds did not strictly decrease toward the drop: %d then %d",
+				previous, *payload.ETASeconds)
+		}
+		previous = *payload.ETASeconds
+		if want := (*payload.ETASeconds + 59) / 60; *payload.ETAMinutes != want {
+			t.Fatalf("eta_minutes = %d, want ceil of %d seconds", *payload.ETAMinutes, *payload.ETASeconds)
+		}
+	}
+	if previous != 0 {
+		t.Fatalf("the arrival ping still left %d seconds of ETA", previous)
+	}
+}
+
 func TestStreamClosesOnTerminalStatus(t *testing.T) {
 	svc := newTestService(t)
 	stream := newTestStream(t, svc, uuid.New(), true)

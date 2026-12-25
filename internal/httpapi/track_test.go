@@ -392,7 +392,9 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 		Rider *struct {
 			RiderID string `json:"rider_id"`
 		} `json:"rider"`
-		ETA *time.Time `json:"eta"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(snapshotRaw, &snapshot); err != nil {
 		t.Fatalf("decode snapshot: %v (%s)", err, string(snapshotRaw))
@@ -406,9 +408,11 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if snapshot.Rider != nil {
 		t.Fatalf("snapshot rider = %+v, want none before assignment", snapshot.Rider)
 	}
-	if snapshot.ETA == nil {
-		t.Fatal("the snapshot carries no ETA for a riderless READY order")
+	if snapshot.ETA == nil || snapshot.ETASeconds == nil || snapshot.ETAMinutes == nil {
+		t.Fatalf("the snapshot carries no ETA triple for a riderless READY order: %s",
+			snapshotRaw)
 	}
+	assertETAPair(t, "snapshot", *snapshot.ETASeconds, *snapshot.ETAMinutes)
 
 	// the offer and its acceptance go through the real routes, so the
 	// assigned event is the handler's own publish
@@ -417,8 +421,10 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 
 	assignedRaw := stream.nextEvent(t, "assigned", "the assignment")
 	var assigned struct {
-		RiderID string     `json:"rider_id"`
-		ETA     *time.Time `json:"eta"`
+		RiderID    string     `json:"rider_id"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(assignedRaw, &assigned); err != nil {
 		t.Fatalf("decode assigned event: %v", err)
@@ -426,19 +432,22 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if assigned.RiderID != env.rider.ID.String() {
 		t.Fatalf("assigned rider = %s, want %s", assigned.RiderID, env.rider.ID)
 	}
-	if assigned.ETA == nil {
-		t.Fatal("the assigned event carries no ETA")
+	if assigned.ETA == nil || assigned.ETASeconds == nil || assigned.ETAMinutes == nil {
+		t.Fatalf("the assigned event carries no ETA triple: %s", assignedRaw)
 	}
+	assertETAPair(t, "assigned", *assigned.ETASeconds, *assigned.ETAMinutes)
 
 	// two pings through the real location route: the location events
 	// arrive in order and the ETA shrinks as the rider closes in
 	env.pingRiderAt(t, 1000)
 	farRaw := stream.nextEvent(t, "location", "the first ping")
 	var farLocation struct {
-		RiderID string     `json:"rider_id"`
-		Lat     float64    `json:"lat"`
-		Lng     float64    `json:"lng"`
-		ETA     *time.Time `json:"eta"`
+		RiderID    string     `json:"rider_id"`
+		Lat        float64    `json:"lat"`
+		Lng        float64    `json:"lng"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(farRaw, &farLocation); err != nil {
 		t.Fatalf("decode location event: %v", err)
@@ -446,9 +455,10 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if farLocation.RiderID != env.rider.ID.String() {
 		t.Fatalf("location rider = %s, want %s", farLocation.RiderID, env.rider.ID)
 	}
-	if farLocation.ETA == nil {
-		t.Fatal("the location event carries no ETA")
+	if farLocation.ETA == nil || farLocation.ETASeconds == nil || farLocation.ETAMinutes == nil {
+		t.Fatalf("the location event carries no ETA triple: %s", farRaw)
 	}
+	assertETAPair(t, "the far location", *farLocation.ETASeconds, *farLocation.ETAMinutes)
 
 	// a heartbeat must arrive while the connection sits idle
 	deadline := time.Now().Add(2 * time.Second)
@@ -462,24 +472,34 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	env.pingRiderAt(t, 200)
 	nearRaw := stream.nextEvent(t, "location", "the second ping")
 	var nearLocation struct {
-		ETA *time.Time `json:"eta"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(nearRaw, &nearLocation); err != nil {
 		t.Fatalf("decode the near location event: %v", err)
 	}
-	if nearLocation.ETA == nil {
-		t.Fatal("the near location event carries no ETA")
+	if nearLocation.ETA == nil || nearLocation.ETASeconds == nil || nearLocation.ETAMinutes == nil {
+		t.Fatalf("the near location event carries no ETA triple: %s", nearRaw)
 	}
 	if !nearLocation.ETA.Before(*farLocation.ETA) {
 		t.Fatalf("the ETA did not shrink as the rider approached: %s then %s",
 			farLocation.ETA.Format(time.RFC3339), nearLocation.ETA.Format(time.RFC3339))
 	}
+	if *nearLocation.ETASeconds >= *farLocation.ETASeconds {
+		t.Fatalf("eta_seconds did not strictly decrease as the rider approached: %d then %d",
+			*farLocation.ETASeconds, *nearLocation.ETASeconds)
+	}
+	assertETAPair(t, "the near location", *nearLocation.ETASeconds, *nearLocation.ETAMinutes)
 
 	// the delivery: PICKED_UP then DELIVERED, then the stream closes
 	env.moveOrderTo(t, order.ID, "PICKED_UP")
 	pickedRaw := stream.nextEvent(t, "status", "the PICKED_UP status")
 	var picked struct {
-		Status string `json:"status"`
+		Status     string     `json:"status"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(pickedRaw, &picked); err != nil {
 		t.Fatalf("decode PICKED_UP: %v", err)
@@ -487,11 +507,18 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if picked.Status != "PICKED_UP" {
 		t.Fatalf("status event = %s, want PICKED_UP", picked.Status)
 	}
+	if picked.ETASeconds == nil || picked.ETAMinutes == nil {
+		t.Fatalf("the PICKED_UP status event carries no numeric ETA: %s", pickedRaw)
+	}
+	assertETAPair(t, "the PICKED_UP status", *picked.ETASeconds, *picked.ETAMinutes)
 
 	env.moveOrderTo(t, order.ID, "DELIVERED")
 	deliveredRaw := stream.nextEvent(t, "status", "the DELIVERED status")
 	var delivered struct {
-		Status string `json:"status"`
+		Status     string     `json:"status"`
+		ETA        *time.Time `json:"eta"`
+		ETASeconds *int64     `json:"eta_seconds"`
+		ETAMinutes *int64     `json:"eta_minutes"`
 	}
 	if err := json.Unmarshal(deliveredRaw, &delivered); err != nil {
 		t.Fatalf("decode DELIVERED: %v", err)
@@ -499,7 +526,25 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if delivered.Status != "DELIVERED" {
 		t.Fatalf("status event = %s, want DELIVERED", delivered.Status)
 	}
+	// the order is over: a terminal event promises nothing, and the
+	// numeric pair is absent, not zero
+	if delivered.ETA != nil || delivered.ETASeconds != nil || delivered.ETAMinutes != nil {
+		t.Fatalf("the DELIVERED event still carries an ETA: %s", deliveredRaw)
+	}
 	stream.waitClosed(t, streamBudget)
+}
+
+// assertETAPair pins the numeric pair's contract (DECISIONS 48): both
+// fields are present together, seconds never runs negative and minutes
+// is seconds rounded up to whole minutes.
+func assertETAPair(t *testing.T, what string, seconds, minutes int64) {
+	t.Helper()
+	if seconds < 0 {
+		t.Fatalf("%s: eta_seconds = %d, want floor at 0", what, seconds)
+	}
+	if minutes*60 < seconds || minutes*60 >= seconds+60 {
+		t.Fatalf("%s: eta_minutes = %d, want ceil of eta_seconds %d", what, minutes, seconds)
+	}
 }
 
 // TestTrackStreamOnATerminalOrderIsSnapshotThenClose pins the reconnect

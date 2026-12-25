@@ -13,6 +13,19 @@ import (
 // rider who has not pinged (an assumption, DECISIONS 50).
 const DefaultPickupTime = 10 * time.Minute
 
+// etaNumeric renders one ETA as the wire's numeric faces: the whole
+// seconds remaining, floored at zero, and the same rounded up to whole
+// minutes, so eta_minutes is always ceil(eta_seconds / 60) (DECISIONS 48).
+func etaNumeric(at, now time.Time) (seconds, minutes int64) {
+	if left := at.Sub(now); left > 0 {
+		seconds = int64(left / time.Second)
+	}
+	if seconds > 0 {
+		minutes = (seconds + 59) / 60
+	}
+	return seconds, minutes
+}
+
 // eta returns the estimated delivery time for the order's current stage,
 // section 8's table, or false when the order can no longer be delivered.
 func eta(order orders.Order, pickup orders.Drop, pos *riders.PingEvent, now time.Time) (time.Time, bool) {

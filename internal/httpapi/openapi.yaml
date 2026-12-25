@@ -183,9 +183,13 @@ paths:
         event is a snapshot carrying the full order JSON, the assigned
         rider's last known position and the current ETA; then status,
         assigned and location events arrive as they happen, each with the
-        ETA it implies. A heartbeat comment fires every 15 s on the same
-        tick that re-reads the order, so a lost pub/sub event is delayed,
-        never lost. The stream closes after the status event for
+        ETA it implies. Every ETA travels three ways — the `eta`
+        timestamp, `eta_seconds` (whole seconds remaining, floored at 0)
+        and `eta_minutes` (the same remaining time rounded up to whole
+        minutes) — and all three are absent on an event whose order can
+        no longer be delivered. A heartbeat comment fires every 15 s on
+        the same tick that re-reads the order, so a lost pub/sub event is
+        delayed, never lost. The stream closes after the status event for
         DELIVERED or CANCELLED — a stream opened on an order that is
         already over answers one snapshot and closes. No timeout applies
         to this route.
@@ -202,10 +206,18 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: SSE stream of snapshot, status, assigned and location events
+          description: >
+            SSE stream of snapshot, status, assigned and location
+            events; each `data:` line carries one of the four JSON
+            payloads below.
           content:
             text/event-stream:
-              schema: { type: string }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SnapshotEvent'
+                  - $ref: '#/components/schemas/StatusEvent'
+                  - $ref: '#/components/schemas/AssignedEvent'
+                  - $ref: '#/components/schemas/LocationEvent'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -540,5 +552,78 @@ components:
           properties:
             lat: { type: number, minimum: -90, maximum: 90 }
             lng: { type: number, minimum: -180, maximum: 180 }
+    LiveRider:
+      type: object
+      description: The assigned rider's last known position.
+      required: [rider_id, lat, lng, ts]
+      properties:
+        rider_id: { type: string, format: uuid }
+        lat: { type: number }
+        lng: { type: number }
+        ts: { type: integer, description: Unix seconds of the rider's last ping }
+    SnapshotEvent:
+      type: object
+      description: >
+        The first event: the full order, the assigned rider's last known
+        position (absent before assignment) and the ETA.
+      required: [type, order]
+      properties:
+        type: { type: string, const: snapshot }
+        order: { $ref: '#/components/schemas/Order' }
+        rider: { $ref: '#/components/schemas/LiveRider' }
+        eta: { $ref: '#/components/schemas/ETATimestamp' }
+        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
+        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+    StatusEvent:
+      type: object
+      description: One committed status transition.
+      required: [type, order_id, status]
+      properties:
+        type: { type: string, const: status }
+        order_id: { type: string, format: uuid }
+        status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+        eta: { $ref: '#/components/schemas/ETATimestamp' }
+        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
+        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+    AssignedEvent:
+      type: object
+      description: The rider a READY order was assigned to.
+      required: [type, order_id, rider_id]
+      properties:
+        type: { type: string, const: assigned }
+        order_id: { type: string, format: uuid }
+        rider_id: { type: string, format: uuid }
+        eta: { $ref: '#/components/schemas/ETATimestamp' }
+        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
+        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+    LocationEvent:
+      type: object
+      description: The assigned rider's position and the ETA it implies.
+      required: [type, order_id, rider_id, lat, lng, ts]
+      properties:
+        type: { type: string, const: location }
+        order_id: { type: string, format: uuid }
+        rider_id: { type: string, format: uuid }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        ts: { type: integer, description: Unix seconds of the ping }
+        eta: { $ref: '#/components/schemas/ETATimestamp' }
+        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
+        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+    ETATimestamp:
+      type: string
+      format: date-time
+      description: The estimated delivery time on the app clock, RFC3339;
+        present on every event whose order can still be delivered.
+    ETASeconds:
+      type: integer
+      minimum: 0
+      description: Whole seconds remaining until the ETA timestamp,
+        floored at 0, next to `eta` on every event that carries one.
+    ETAMinutes:
+      type: integer
+      minimum: 0
+      description: The same remaining time as whole minutes rounded up —
+        ceil(eta_seconds / 60) — so a displayed minute never overpromises.
 
 

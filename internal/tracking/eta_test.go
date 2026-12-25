@@ -134,3 +134,33 @@ func TestETATerminalStatusesHaveNoEstimate(t *testing.T) {
 		}
 	}
 }
+
+// TestETANumeric pins the numeric faces of one ETA: whole seconds left,
+// floored at zero, and the same rounded up to whole minutes, so the two
+// fields a client renders can never disagree.
+func TestETANumeric(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name        string
+		offset      time.Duration
+		wantSeconds int64
+		wantMinutes int64
+	}{
+		{"two minutes and change", 125 * time.Second, 125, 3},
+		{"sub-second remainder floors the seconds", 90400 * time.Millisecond, 90, 2},
+		{"a whole minute", 60 * time.Second, 60, 1},
+		{"zero remaining", 0, 0, 0},
+		{"a passed ETA floors at zero", -5 * time.Second, 0, 0},
+	}
+	for _, tc := range cases {
+		seconds, minutes := etaNumeric(now.Add(tc.offset), now)
+		if seconds != tc.wantSeconds || minutes != tc.wantMinutes {
+			t.Fatalf("%s: etaNumeric = (%d, %d), want (%d, %d)",
+				tc.name, seconds, minutes, tc.wantSeconds, tc.wantMinutes)
+		}
+		// the pair stays self-consistent: minutes is ceil(seconds / 60)
+		if minutes*60 < seconds || minutes*60 >= seconds+60 {
+			t.Fatalf("%s: minutes %d does not ceil seconds %d", tc.name, minutes, seconds)
+		}
+	}
+}
