@@ -139,6 +139,28 @@ func (e *paymentsEnv) paymentStatus(t *testing.T, orderID uuid.UUID) orders.Paym
 	return status
 }
 
+// orderStatus reads the order's current status.
+func (e *paymentsEnv) orderStatus(t *testing.T, orderID uuid.UUID) orders.Status {
+	t.Helper()
+	var status orders.Status
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT status FROM orders WHERE id = $1`, orderID).Scan(&status); err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	return status
+}
+
+// postWebhookAsync drives one webhook request on the caller's goroutine
+// and reports the answer, so races keep their t.Fatalf off the workers.
+func (e *paymentsEnv) postWebhookAsync(body, signature string) (code int, responseBody string) {
+	request := httptest.NewRequest(http.MethodPost, "/api/payments/webhook", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Signature", signature)
+	recorder := httptest.NewRecorder()
+	e.server.Handler().ServeHTTP(recorder, request)
+	return recorder.Code, recorder.Body.String()
+}
+
 func TestPaymentWebhookPaysTheOrderAndOpensTheAcceptGate(t *testing.T) {
 	env := newPaymentsEnv(t)
 	order := env.unpaidOrder(t)
@@ -225,6 +247,7 @@ func TestPaymentWebhookRejectsForgedAndStaleSignatures(t *testing.T) {
 
 	forged := "t=" + strconv.FormatInt(time.Now().Unix(), 10) +
 		",v1=" + hex.EncodeToString(make([]byte, 32))
+	now := strconv.FormatInt(time.Now().Unix(), 10)
 	for _, tc := range []struct {
 		name      string
 		signature string
@@ -232,6 +255,12 @@ func TestPaymentWebhookRejectsForgedAndStaleSignatures(t *testing.T) {
 		{"missing signature", ""},
 		{"forged digest", forged},
 		{"stale timestamp", signWebhook(body, time.Now().Add(-payments.ReplayWindow-time.Second))},
+		{"only the v1 half", "v1=" + hex.EncodeToString(make([]byte, 32))},
+		{"only the t half", "t=" + now},
+		{"non-numeric t", "t=soon,v1=" + hex.EncodeToString(make([]byte, 32))},
+		{"short digest", "t=" + now + ",v1=" + hex.EncodeToString(make([]byte, 8))},
+		{"bad hex", "t=" + now + ",v1=not-hex"},
+		{"unknown component", signWebhook(body, time.Now()) + ",v2=" + hex.EncodeToString(make([]byte, 32))},
 	} {
 		recorder := env.postWebhook(t, body, tc.signature)
 		if recorder.Code != http.StatusUnauthorized {
@@ -453,5 +482,249 @@ func TestPaymentWebhookConcurrentIdenticalReplaysRecordOnce(t *testing.T) {
 	}
 	if status := env.paymentStatus(t, order.ID); status != orders.PaymentSucceeded {
 		t.Fatalf("payment_status after the storm = %s, want SUCCEEDED", status)
+	}
+}
+
+// TestPaymentWebhookPaysATotalAboveThePerItemLimit pins the M6 audit:
+// the amount is an order total bounded by NUMERIC(12,2), not a per-item
+// price, so a legal total above the item cap can always be paid.
+func TestPaymentWebhookPaysATotalAboveThePerItemLimit(t *testing.T) {
+	env := newPaymentsEnv(t)
+	// one line of qty 2 at the per-item cap: total 19,999,999.98 is
+	// inside NUMERIC(12,2) and twice the per-item maximum
+	order, created, err := orders.NewService(env.pool).Create(context.Background(),
+		"webhook-total-"+uuid.NewString(), orders.CreateInput{
+			CustomerID:   env.customer.ID,
+			RestaurantID: env.restaurant.ID,
+			Items:        []orders.Item{{Name: "Catering Biryani", Qty: 2, Price: json.Number("9999999.99")}},
+			Drop:         &orders.Drop{Lat: 28.615, Lng: 77.205},
+		})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if string(order.Total) != "19999999.98" {
+		t.Fatalf("total = %s, want 19999999.98", order.Total)
+	}
+
+	body := webhookBody(uuid.NewString(), order.ID.String(), string(order.Total))
+	recorder := env.postWebhook(t, body, signWebhook(body, time.Now()))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("webhook for a legal total: status %d, want 200 (%s)",
+			recorder.Code, recorder.Body.String())
+	}
+	if status := env.paymentStatus(t, order.ID); status != orders.PaymentSucceeded {
+		t.Fatalf("payment_status = %s, want SUCCEEDED", status)
+	}
+	if count := env.paymentEvents(t, order.ID); count != 1 {
+		t.Fatalf("payment_events rows = %d, want 1", count)
+	}
+
+	// the total's own range still ends at NUMERIC(12,2): one cent
+	// above the maximum stays a 400, because the insert would
+	// otherwise die at the column
+	overflow := "10000000000.00"
+	over := webhookBody(uuid.NewString(), order.ID.String(), overflow)
+	recorder = env.postWebhook(t, over, signWebhook(over, time.Now()))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("amount over NUMERIC(12,2): status %d, want 400 (%s)",
+			recorder.Code, recorder.Body.String())
+	}
+	if envelope := decodeErrorEnvelope(t, recorder); envelope.Code != "validation_failed" {
+		t.Fatalf("amount over NUMERIC(12,2): code = %s, want validation_failed", envelope.Code)
+	}
+}
+
+// TestPaymentWebhookRejectsAnOversizedEventID pins the M6 audit: an
+// id big enough to die at the unique index (SQLSTATE 54000) is a plain
+// 400 at the parse, never a leaked 500.
+func TestPaymentWebhookRejectsAnOversizedEventID(t *testing.T) {
+	env := newPaymentsEnv(t)
+	order := env.unpaidOrder(t)
+
+	// unique per run (the shared database keeps payment_events rows)
+	// and far past the cap
+	id := func(pad int) string {
+		return "evt_" + uuid.NewString() + strings.Repeat("a", pad)
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"256 bytes", id(256 - len("evt_") - 36)},
+		{"4000 bytes", id(4000 - len("evt_") - 36)},
+	} {
+		body := webhookBody(tc.id, order.ID.String(), "250.00")
+		recorder := env.postWebhook(t, body, signWebhook(body, time.Now()))
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400 (%s)",
+				tc.name, recorder.Code, recorder.Body.String())
+		}
+		envelope := decodeErrorEnvelope(t, recorder)
+		if envelope.Code != "validation_failed" {
+			t.Fatalf("%s: code = %s, want validation_failed", tc.name, envelope.Code)
+		}
+		fields, _ := envelope.Details["fields"].([]any)
+		if len(fields) != 1 || fields[0] != "id" {
+			t.Fatalf("%s: fields = %v, want [id]", tc.name, fields)
+		}
+	}
+	if count := env.paymentEvents(t, order.ID); count != 0 {
+		t.Fatalf("oversized ids recorded %d events, want 0", count)
+	}
+	if status := env.paymentStatus(t, order.ID); status != orders.PaymentPending {
+		t.Fatalf("payment_status = %s, want PENDING", status)
+	}
+}
+
+// TestPaymentWebhookRacingCancellationEndsRefundRequired pins the M6
+// audit: payment and cancellation firing together always end CANCELLED
+// with REFUND_REQUIRED, whichever commits first (DECISIONS 41, 63).
+func TestPaymentWebhookRacingCancellationEndsRefundRequired(t *testing.T) {
+	env := newPaymentsEnv(t)
+	const runs = 25
+	for run := 0; run < runs; run++ {
+		order := env.unpaidOrder(t)
+		body := webhookBody(uuid.NewString(), order.ID.String(), "250.00")
+		signature := signWebhook(body, time.Now())
+
+		webhookCode, cancelCode := 0, 0
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			webhookCode, _ = env.postWebhookAsync(body, signature)
+		}()
+		go func() {
+			defer wg.Done()
+			recorder := doJSON(t, env.server, http.MethodPost,
+				"/api/orders/"+order.ID.String()+"/status",
+				env.customer.Token, `{"status":"CANCELLED"}`)
+			cancelCode = recorder.Code
+		}()
+		wg.Wait()
+
+		if webhookCode != http.StatusOK {
+			t.Fatalf("run %d: the webhook answered %d, want 200", run, webhookCode)
+		}
+		if cancelCode != http.StatusOK {
+			t.Fatalf("run %d: the cancellation answered %d, want 200", run, cancelCode)
+		}
+		if status := env.orderStatus(t, order.ID); status != orders.StatusCancelled {
+			t.Fatalf("run %d: status = %s, want CANCELLED", run, status)
+		}
+		if status := env.paymentStatus(t, order.ID); status != orders.PaymentRefundReq {
+			t.Fatalf("run %d: payment_status = %s, want REFUND_REQUIRED", run, status)
+		}
+		if count := env.paymentEvents(t, order.ID); count != 1 {
+			t.Fatalf("run %d: payment_events rows = %d, want 1", run, count)
+		}
+	}
+}
+
+// TestPaymentWebhookConcurrentTwinIDsDisagreeOnThePayload pins the M6
+// audit: one event id, two different payloads, fired together — one
+// 200, one 409, one recorded row (decision 33's hash rule).
+func TestPaymentWebhookConcurrentTwinIDsDisagreeOnThePayload(t *testing.T) {
+	env := newPaymentsEnv(t)
+	const runs = 15
+	for run := 0; run < runs; run++ {
+		order := env.unpaidOrder(t)
+		eventID := uuid.NewString()
+		// same event, different bytes: the payload hashes differ
+		first := fmt.Sprintf(
+			`{"id":%q,"type":"payment.succeeded","data":{"order_id":%q,"amount":250.00}}`,
+			eventID, order.ID)
+		second := fmt.Sprintf(
+			`{"id":%q,"type":"payment.succeeded","data":{"amount":250.00,"order_id":%q}}`,
+			eventID, order.ID)
+		payloads := [2]struct{ body, signature string }{
+			{first, signWebhook(first, time.Now())},
+			{second, signWebhook(second, time.Now())},
+		}
+
+		codes, bodies := [2]int{}, [2]string{}
+		var wg sync.WaitGroup
+		for i := range payloads {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				codes[i], bodies[i] = env.postWebhookAsync(
+					payloads[i].body, payloads[i].signature)
+			}(i)
+		}
+		wg.Wait()
+
+		applied, reused := 0, 0
+		for i, code := range codes {
+			switch code {
+			case http.StatusOK:
+				applied++
+			case http.StatusConflict:
+				reused++
+			default:
+				t.Fatalf("run %d twin %d: answer %d (%s), want 200 or 409",
+					run, i, code, bodies[i])
+			}
+		}
+		if applied != 1 || reused != 1 {
+			t.Fatalf("run %d: twin answers = %v, want exactly one 200 and one 409",
+				run, codes)
+		}
+		for i, code := range codes {
+			if code != http.StatusConflict {
+				continue
+			}
+			var envelope errorEnvelope
+			if err := json.Unmarshal([]byte(bodies[i]), &envelope); err != nil {
+				t.Fatalf("run %d twin %d: decode %q: %v", run, i, bodies[i], err)
+			}
+			if envelope.Error.Code != "event_id_reused" {
+				t.Fatalf("run %d twin %d: code = %s, want event_id_reused",
+					run, i, envelope.Error.Code)
+			}
+		}
+		if count := env.paymentEvents(t, order.ID); count != 1 {
+			t.Fatalf("run %d: payment_events rows = %d, want 1", run, count)
+		}
+		if status := env.paymentStatus(t, order.ID); status != orders.PaymentSucceeded {
+			t.Fatalf("run %d: payment_status = %s, want SUCCEEDED", run, status)
+		}
+	}
+}
+
+// TestPaymentWebhookConcurrentDistinctIDsAllApply pins the M6 audit:
+// distinct event ids for one order all apply, none answering 500 —
+// the unique constraint is on provider_event_id, not order_id.
+func TestPaymentWebhookConcurrentDistinctIDsAllApply(t *testing.T) {
+	env := newPaymentsEnv(t)
+	order := env.unpaidOrder(t)
+	const senders = 20
+	payloads := make([]struct{ body, signature string }, senders)
+	for i := range senders {
+		body := webhookBody(uuid.NewString(), order.ID.String(), "250.00")
+		payloads[i].body, payloads[i].signature = body, signWebhook(body, time.Now())
+	}
+
+	codes := make([]int, senders)
+	var wg sync.WaitGroup
+	for i := range senders {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i], _ = env.postWebhookAsync(payloads[i].body, payloads[i].signature)
+		}(i)
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("sender %d answered %d, want 200 and never a 500", i, code)
+		}
+	}
+	if count := env.paymentEvents(t, order.ID); count != senders {
+		t.Fatalf("payment_events rows = %d, want %d distinct ids", count, senders)
+	}
+	if status := env.paymentStatus(t, order.ID); status != orders.PaymentSucceeded {
+		t.Fatalf("payment_status = %s, want SUCCEEDED", status)
 	}
 }
