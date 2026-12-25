@@ -311,13 +311,14 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 {"id":"<event id>","type":"payment.succeeded","data":{"order_id":"<order uuid>","amount":250.00}}
 ```
 
-The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The signature component is `v1`, not `v`. The event `id` is the provider's own non-empty string — a UUID is fine but never required, and `payment_events.provider_event_id` is TEXT — because the brief only says `id` (DECISIONS 60).
+The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The signature component is `v1`, not `v`. The event `id` is the provider's own non-empty string of at most 255 bytes — a UUID is fine but never required; `payment_events.provider_event_id` is TEXT, and the cap keeps the id short of the unique index's btree tuple limit, which a longer legal body would otherwise hit as a 500 — because the brief only says `id` (DECISIONS 60, 63).
 
 1. Read the raw body (64 KB limit) before any JSON parsing.
 2. Parse `X-Signature`. Reject a timestamp more than 300 s from server time.
 3. Compare HMAC-SHA256 of `"<t>.<raw body>"` using `hmac.Equal`. Failures return 401.
-4. In one transaction, decide the event id first: a known `provider_event_id` with the identical `payload_hash` returns 200 `{"duplicate":true}` and changes nothing, and one with a different payload returns 409 — whatever the new payload's amount says. Then lock the order, check it exists and `amount` equals `total` as decimals, insert `payment_events` with `ON CONFLICT DO NOTHING` (the row has an FK to `orders`, so recording follows the lookup; the conflict arm still catches a concurrent twin), and set `payment_status = 'SUCCEEDED'`. A mismatch or an unknown order rolls back — nothing is recorded, so the same event id may retry with the corrected amount.
-5. Payment for a cancelled order is recorded and sets `payment_status = 'REFUND_REQUIRED'`.
+4. Validate the parsed body: `type` must be `payment.succeeded`, the `id` non-empty and at most 255 bytes, `order_id` a UUID, and `amount` a plain decimal bounded by the order total's column NUMERIC(12,2) (max 9,999,999,999.99) — not the per-item price limit — normalized to two decimals. Failures return 400 `validation_failed` with the failing fields and touch nothing.
+5. In one transaction, decide the event id first: a known `provider_event_id` with the identical `payload_hash` returns 200 `{"duplicate":true}` and changes nothing, and one with a different payload returns 409 — whatever the new payload's amount says. Then lock the order, check it exists and `amount` equals `total` as decimals, insert `payment_events` with `ON CONFLICT DO NOTHING` (the row has an FK to `orders`, so recording follows the lookup; the conflict arm still catches a concurrent twin), and set `payment_status = 'SUCCEEDED'`. A mismatch or an unknown order rolls back — nothing is recorded, so the same event id may retry with the corrected amount.
+6. Payment for a cancelled order is recorded and sets `payment_status = 'REFUND_REQUIRED'`.
 
 Payment does not move the order to ACCEPTED. The restaurant does that, and gets `payment_required` until the order is paid.
 

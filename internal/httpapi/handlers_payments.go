@@ -11,12 +11,18 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/payments"
 )
 
 // The webhook's signed artefact is the raw body, so it is read whole
 // before parsing and capped far below the shared 1 MiB (section 9).
 const maxWebhookBodyBytes = 64 << 10
+
+// maxWebhookEventIDBytes keeps provider_event_id short of the unique
+// index's btree tuple limit, so an oversized id can only answer 400;
+// past the parse it would die at the database and answer 500.
+const maxWebhookEventIDBytes = 255
 
 // webhookRequest keeps the amount a json.Number: the decimal literal
 // never becomes float64 (the money rule).
@@ -100,12 +106,12 @@ func (s *Server) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 // parseWebhookRequest validates the provider's shape and normalizes
-// the amount to the canonical two-decimal string. The event id is any
-// non-empty string (DECISIONS 60); the column is TEXT.
+// the amount to the canonical two-decimal string. The id is any
+// non-empty string of at most 255 bytes; the amount is an order total.
 func (s *Server) parseWebhookRequest(req webhookRequest) (payments.Event, []string) {
 	var fields []string
 	eventID := strings.TrimSpace(req.ID)
-	if eventID == "" {
+	if eventID == "" || len(eventID) > maxWebhookEventIDBytes {
 		fields = append(fields, "id")
 	}
 	if strings.TrimSpace(req.Type) != "payment.succeeded" {
@@ -115,7 +121,7 @@ func (s *Server) parseWebhookRequest(req webhookRequest) (payments.Event, []stri
 	if err != nil {
 		fields = append(fields, "data.order_id")
 	}
-	amount, err := s.parsePrice(req.Data.Amount)
+	amount, err := parseTotalAmount(req.Data.Amount)
 	if err != nil {
 		fields = append(fields, "data.amount")
 	}
@@ -123,4 +129,19 @@ func (s *Server) parseWebhookRequest(req webhookRequest) (payments.Event, []stri
 		return payments.Event{}, fields
 	}
 	return payments.Event{ID: eventID, OrderID: orderID, Amount: string(amount)}, nil
+}
+
+// parseTotalAmount normalizes the webhook amount against NUMERIC(12,2)'s
+// range — the column the order total lives in — instead of the per-item
+// price cap, so a legal total can always be paid.
+func parseTotalAmount(raw json.Number) (json.Number, error) {
+	literal := raw.String()
+	if literal == "" {
+		return "", errors.New("empty amount")
+	}
+	cents, err := orders.ParseTotal(literal)
+	if err != nil {
+		return "", err
+	}
+	return json.Number(orders.FormatCents(cents)), nil
 }

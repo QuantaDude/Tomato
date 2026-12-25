@@ -332,8 +332,9 @@ paths:
         timestamp must sit within 300 s of server time, and v1 must be
         the hex HMAC-SHA256 of "<t>.<raw body>" with the deployment's
         WEBHOOK_SECRET, compared in constant time. The event id is the
-        provider's own non-empty string (a UUID is fine but never
-        required). A known event id
+        provider's own non-empty string of at most 255 bytes (a UUID is
+        fine but never required; a longer id answers 400 rather than
+        failing the unique index). A known event id
         replayed with the identical payload answers {"duplicate":true}
         and changes nothing; the same id with a different payload
         answers 409. A new event id whose amount does not equal the
@@ -355,14 +356,14 @@ paths:
               type: object
               required: [id, type, data]
               properties:
-                id: { type: string, minLength: 1, description: The provider's own event id; any non-empty string, not necessarily a UUID }
+                id: { type: string, minLength: 1, maxLength: 255, description: The provider's own event id; any non-empty string of at most 255 bytes, not necessarily a UUID }
                 type: { const: payment.succeeded }
                 data:
                   type: object
                   required: [order_id, amount]
                   properties:
                     order_id: { type: string, format: uuid }
-                    amount: { type: number, description: Plain decimal with at most two fractional digits; must equal the order total }
+                    amount: { type: number, description: Plain decimal with at most two fractional digits, bounded by the order-total column NUMERIC(12,2) (max 9999999999.99); must equal the order total }
       responses:
         '200':
           description: >
