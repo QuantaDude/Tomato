@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ type Config struct {
 	LogLevel             string
 	LLMAPIKey            string
 	LLMModel             string
+	CORSAllowedOrigins   []string
 }
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
@@ -52,6 +54,9 @@ const (
 	// DefaultTimezone is the zone support answers quote times in
 	// (DECISIONS 75): the deployment's own clock.
 	DefaultTimezone = "Asia/Kolkata"
+	// DefaultCORSOrigins are the deployment's two browser hosts: the
+	// API and the app subdomain (DECISIONS 77).
+	DefaultCORSOrigins = "https://roop-dev.space,https://app.roop-dev.space"
 )
 
 // IsDevelopmentEnv reports whether an APP_ENV spelling means development or
@@ -155,6 +160,12 @@ func Load() (Config, error) {
 	}
 	cfg.Timezone = loc
 
+	// the browser origins the API answers cross-origin (DECISIONS 77)
+	cfg.CORSAllowedOrigins, err = parseOrigins(value("CORS_ALLOWED_ORIGINS", DefaultCORSOrigins))
+	if err != nil {
+		return Config{}, err
+	}
+
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")
 	}
@@ -204,6 +215,58 @@ func parseDurationEnv(key string, fallback time.Duration) (time.Duration, error)
 		return 0, fmt.Errorf("%s must be a positive Go duration (e.g. 30s, 2m)", key)
 	}
 	return d, nil
+}
+
+// parseOrigins reads CORS_ALLOWED_ORIGINS: comma-separated absolute
+// origins (http/https scheme, a host, no path), canonicalized to the
+// lowercase scheme://host form the Origin header carries.
+func parseOrigins(raw string) ([]string, error) {
+	origins := make([]string, 0, strings.Count(raw, ",")+1)
+	seen := make(map[string]bool, strings.Count(raw, ",")+1)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		origin, err := canonicalOrigin(part)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[origin] {
+			seen[origin] = true
+			origins = append(origins, origin)
+		}
+	}
+	if len(origins) == 0 {
+		return nil, errors.New("CORS_ALLOWED_ORIGINS must list at least one origin")
+	}
+	return origins, nil
+}
+
+// canonicalOrigin validates one configured origin and folds it onto the
+// Origin header's serialized form, default ports dropped.
+func canonicalOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("CORS_ALLOWED_ORIGINS entries must be absolute origins like https://app.example.com, got %q", raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("CORS_ALLOWED_ORIGINS entries must not carry a path, got %q", raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("CORS_ALLOWED_ORIGINS entries must be bare origins, got %q", raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("CORS_ALLOWED_ORIGINS entries must use http or https, got %q", raw)
+	}
+	host := strings.ToLower(u.Host)
+	if scheme == "https" {
+		host = strings.TrimSuffix(host, ":443")
+	} else {
+		host = strings.TrimSuffix(host, ":80")
+	}
+	return scheme + "://" + host, nil
 }
 
 // parseRings reads DISPATCH_RINGS_KM: comma-separated kilometres, searched

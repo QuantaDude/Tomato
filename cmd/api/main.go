@@ -139,7 +139,9 @@ func main() {
 		// the provider's HMAC secret; the sandbox value is
 		// whsec_aiopen_r2_test so the graders' signer works
 		WebhookSecret: []byte(cfg.WebhookSecret),
-		Logger:        logger,
+		// the browser origins the deployed front-ends run on
+		AllowedOrigins: cfg.CORSAllowedOrigins,
+		Logger:         logger,
 	})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

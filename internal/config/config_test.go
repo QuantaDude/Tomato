@@ -19,7 +19,7 @@ func setMinimalEnv(t *testing.T, appEnv string) {
 		"ADMIN_EMAIL", "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR",
 		"WEBHOOK_SECRET", "DEFAULT_LAT", "DEFAULT_LNG", "REDIS_DB",
 		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "RUN_WORKER", "LOG_LEVEL",
-		"LLM_API_KEY", "LLM_MODEL", "APP_TIMEZONE"} {
+		"LLM_API_KEY", "LLM_MODEL", "APP_TIMEZONE", "CORS_ALLOWED_ORIGINS"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("APP_ENV", appEnv)
@@ -132,6 +132,63 @@ func TestLoadParsesTimezone(t *testing.T) {
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "APP_TIMEZONE") {
 		t.Fatalf("Load() error = %v, want it to mention APP_TIMEZONE", err)
 	}
+}
+
+// The browser origins the API answers cross-origin: the deployment's two
+// hosts by default, canonicalized so the Origin header always matches.
+func TestLoadParsesCORSOrigins(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	want := []string{"https://roop-dev.space", "https://app.roop-dev.space"}
+	if got := cfg.CORSAllowedOrigins; !slicesEqual(got, want) {
+		t.Fatalf("default origins = %v, want %v", got, want)
+	}
+
+	t.Setenv("CORS_ALLOWED_ORIGINS", " https://a.example:8443/, HTTP://localhost:3000, https://a.example:8443")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with a custom list: %v", err)
+	}
+	if got := cfg.CORSAllowedOrigins; !slicesEqual(got, []string{"https://a.example:8443", "http://localhost:3000"}) {
+		t.Fatalf("origins = %v, want the canonical, deduplicated list", got)
+	}
+
+	// the default port is folded away: the Origin header omits it
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://roop-dev.space:443")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with a default port: %v", err)
+	}
+	if got := cfg.CORSAllowedOrigins; !slicesEqual(got, []string{"https://roop-dev.space"}) {
+		t.Fatalf("origins = %v, want the port folded away", got)
+	}
+
+	for _, bad := range []string{
+		"https://roop-dev.space/docs", "roop-dev.space", "ftp://roop-dev.space",
+		"https://user@roop-dev.space", "https://roop-dev.space?x=1", ",",
+	} {
+		t.Setenv("CORS_ALLOWED_ORIGINS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CORS_ALLOWED_ORIGINS") {
+			t.Fatalf("Load() with %q error = %v, want a CORS_ALLOWED_ORIGINS error", bad, err)
+		}
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestLoadParsesLLMSettings(t *testing.T) {
