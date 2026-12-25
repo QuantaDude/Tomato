@@ -448,8 +448,8 @@ func TestExpireAppliesPenaltyAndRedispatches(t *testing.T) {
 	if state.Reserved != 0 || state.Ignored != 1 {
 		t.Fatalf("after expiry reserved = %d streak = %d, want 0/1", state.Reserved, state.Ignored)
 	}
-	if state.Cooldown == nil || time.Until(*state.Cooldown) < time.Minute {
-		t.Fatalf("cooldown_until = %v, want roughly the 2-minute base", state.Cooldown)
+	if state.Cooldown == nil || time.Until(*state.Cooldown) < 20*time.Second {
+		t.Fatalf("cooldown_until = %v, want roughly the 30-second base", state.Cooldown)
 	}
 	if !state.IdleSince.Equal(idleBefore) {
 		t.Fatalf("expiry moved idle_since; it must never do that")
@@ -504,9 +504,9 @@ func TestCooldownScalesWithStreakAndResetsOnAccept(t *testing.T) {
 			t.Fatalf("round %d streak = %d", round, state.Ignored)
 		}
 	}
-	// base is 2m: streak 2 waits 4 minutes, not 2
-	if lastCooldown < 3*time.Minute {
-		t.Fatalf("second cooldown = %v, want past the 2-minute base", lastCooldown)
+	// base is 30s: streak 2 waits a minute, not half of one
+	if lastCooldown < 50*time.Second {
+		t.Fatalf("second cooldown = %v, want past the 30-second base", lastCooldown)
 	}
 }
 

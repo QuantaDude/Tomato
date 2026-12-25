@@ -44,7 +44,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		Rings:        []float64{5},
 		OfferTTL:     30 * time.Second,
-		CooldownBase: 2 * time.Minute,
+		CooldownBase: 30 * time.Second,
 		CooldownMax:  10 * time.Minute,
 		MaxWait:      10 * time.Minute,
 	}

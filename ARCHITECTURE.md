@@ -245,7 +245,7 @@ UPDATE riders SET reserved_orders = reserved_orders - 1,
  WHERE id = $rider;
 ```
 
-With the defaults (`IGNORE_COOLDOWN_BASE=2m`, `IGNORE_COOLDOWN_MAX=10m`) a rider who keeps ignoring offers is skipped for 2, 4, 6, 8, then 10 minutes. Accepting an offer resets the streak. This stops a rider who forgot to go unavailable from collecting every offer and delaying every customer by 30 s. A duplicate expiry job changes no row, so it adds no penalty, and neither does cancelling an order that had a pending offer. Expiry never touches `idle_since`.
+With the defaults (`IGNORE_COOLDOWN_BASE=30s`, `IGNORE_COOLDOWN_MAX=10m`) a rider who keeps ignoring offers is skipped for 30 s, 1, 1.5, 2 minutes, and so on up to 10 minutes. Accepting an offer resets the streak. This stops a rider who forgot to go unavailable from collecting every offer and delaying every customer by 30 s, while one missed offer benches a rider for about one offer cycle — the brief only promises that the offer moves to the next rider, so the nearest free rider stays close to available (DECISIONS 9). A duplicate expiry job changes no row, so it adds no penalty, and neither does cancelling an order that had a pending offer. Expiry never touches `idle_since`.
 
 On delivery or cancellation of an accepted order, free the slot and start the idle clock only if that was the rider's last live slot (in `UPDATE`, the right-hand side sees the old row, so this is correct):
 
@@ -374,7 +374,7 @@ Docker Compose for local use; in production, the two app containers (api and wor
 | `DISPATCH_RINGS_KM` | `5` (use `1,3,5` for expanding rings) |
 | `SURGE_RING_KM` | `8` |
 | `OFFER_TTL` | `30s` |
-| `IGNORE_COOLDOWN_BASE`, `IGNORE_COOLDOWN_MAX` | `2m`, `10m` |
+| `IGNORE_COOLDOWN_BASE`, `IGNORE_COOLDOWN_MAX` | `30s`, `10m` |
 | `DISPATCH_MAX_WAIT` | `10m` — a READY order older than this is no longer dispatched or offered; it stays READY |
 | `IDLE_BAND_M`, `IDLE_CAP` | `0` (off), `10m` |
 | `LLM_API_KEY`, `LLM_MODEL` | optional |

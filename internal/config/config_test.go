@@ -127,7 +127,7 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 		t.Fatalf("DispatchMaxWait = %v, want 3m", cfg.DispatchMaxWait)
 	}
 
-	// defaults: one 5 km ring, 30 s offers, 2m..10m cooldown, 10m max wait
+	// defaults: one 5 km ring, 30 s offers, 30s..10m cooldown, 10m max wait
 	for _, key := range []string{"OFFER_TTL", "DISPATCH_RINGS_KM", "IGNORE_COOLDOWN_BASE", "IGNORE_COOLDOWN_MAX", "DISPATCH_MAX_WAIT"} {
 		t.Setenv(key, "")
 	}
@@ -138,8 +138,8 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	if cfg.OfferTTL != 30*time.Second || len(cfg.DispatchRingsKm) != 1 || cfg.DispatchRingsKm[0] != 5 {
 		t.Fatalf("defaults = %v/%v", cfg.OfferTTL, cfg.DispatchRingsKm)
 	}
-	if cfg.IgnoreCooldownBase != 2*time.Minute || cfg.IgnoreCooldownMax != 10*time.Minute {
-		t.Fatalf("cooldown defaults = %v/%v", cfg.IgnoreCooldownBase, cfg.IgnoreCooldownMax)
+	if cfg.IgnoreCooldownBase != 30*time.Second || cfg.IgnoreCooldownMax != 10*time.Minute {
+		t.Fatalf("cooldown defaults = %v/%v, want 30s/10m", cfg.IgnoreCooldownBase, cfg.IgnoreCooldownMax)
 	}
 	if cfg.DispatchMaxWait != 10*time.Minute {
 		t.Fatalf("DispatchMaxWait default = %v, want 10m", cfg.DispatchMaxWait)
@@ -151,7 +151,7 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 		t.Fatalf("rings with a non-number error = %v, want a DISPATCH_RINGS_KM error", err)
 	}
 	t.Setenv("DISPATCH_RINGS_KM", "5")
-	t.Setenv("IGNORE_COOLDOWN_MAX", "1m")
+	t.Setenv("IGNORE_COOLDOWN_MAX", "20s")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IGNORE_COOLDOWN_MAX") {
 		t.Fatalf("max below base error = %v, want an IGNORE_COOLDOWN_MAX error", err)
 	}

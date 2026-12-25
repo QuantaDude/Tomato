@@ -110,7 +110,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.IgnoreCooldownBase, err = parseDurationEnv("IGNORE_COOLDOWN_BASE", 2*time.Minute)
+	cfg.IgnoreCooldownBase, err = parseDurationEnv("IGNORE_COOLDOWN_BASE", 30*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
