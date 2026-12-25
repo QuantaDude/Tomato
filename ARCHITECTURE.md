@@ -40,7 +40,7 @@ internal/
   dispatch/          asynq handlers, offers, reconciler (Step 4)
   tracking/          SSE hub, ETA (Step 5)
   payments/          webhook verification (Step 6)
-  support/           LLM tools, delay classifier (Step 7)
+  support/           Gemini support answers, LLM tools, delay classifier
   config/            environment configuration
   queue/             asynq task definitions
   worker/            asynq server and handlers
@@ -324,14 +324,28 @@ Payment does not move the order to ACCEPTED. The restaurant does that, and gets 
 
 ## 10. AI support
 
-`POST /api/support/ask` takes `{"question":"...","order_id":"..."}`, with `order_id` optional.
+`POST /api/support/ask` takes `{"question":"...","order_id":"..."}`, with `order_id` optional. The question is capped at 500 characters. With no `order_id` the target is the customer's newest active order, else their newest order; a named order that is missing answers 404 and another customer's answers 403, exactly like `GET /api/orders/:id`. A customer with no order gets the template's no-orders sentence and null fields, still 200.
 
-- Tools: `list_my_orders`, `get_order`, `get_order_timeline`, `get_eta`, `classify_delay`.
-- The server binds every tool to the JWT's customer id. The model cannot read other customers' orders.
-- The response returns `status`, `eta` and `delay_reason` as structured fields filled by the server, never by the model.
-- If the model calls no tool, names a contradicting status, errors or times out, return a template answer built from the same data. This also works with no API key.
+**The model.** The model is Google Gemini through the official Go SDK (`google.golang.org/genai` v1.85.0), via the **Interactions API** (`client.Interactions.Create`) — the SDK recommends it as the primary interface and its Go support is stable; `generateContent` stays the documented fallback. `LLM_MODEL` picks the model (default `gemini-3.5-flash-lite`); `LLM_API_KEY` is optional, and no key means template answers only while the app still boots. The key is never logged. `store: false` on every interaction turns server-side storage off, and the loop is stateless: the full step history travels with each round, so nothing needs to persist.
 
-Delay reasons come from deterministic rules over `order_events`: `PAYMENT_PENDING`, `RESTAURANT_SLOW_TO_ACCEPT`, `KITCHEN_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_OFFLINE`, `TRAVEL_DELAY`, `NOT_LATE`, `UNKNOWN`. The model explains the reason; it does not choose it.
+**The tool loop.** One 8-second deadline (`support.ModelDeadline`) covers every model call of one request, and at most 4 tool rounds (`support.MaxToolRounds`) run before the loop gives up and the template answers. The tools: `list_my_orders`, `get_order`, `get_order_timeline`, `get_eta`, `classify_delay`. Every tool is bound to the JWT's customer id — the server injects it, never the model's arguments, and every load re-checks ownership — so the model cannot read another customer's orders. `get_eta` reuses the tracking calculation (`tracking.Service.ETA`, the same pickup, position and carried-stops reads the stream's snapshot uses).
+
+**The response** returns `{"answer", "order_id", "status", "eta", "delay_reason", "source"}`: the server fills every field except `answer`, and `source` is `"model"` or `"template"`.
+
+**Fallback.** The template answers whenever the model errors, times out, is rate limited, returns nothing, calls no tool, states a status the order is not in, or states a clock time that matches neither the ETA nor the promised time within `support.AnswerTimeTolerance` (2 minutes). The customer still gets 200; the template speaks the real status, ETA and delay reason in plain sentences, one phrasing per status, and its "where is my order?" and "why is it late?" phrasings differ.
+
+**Delay classification** is deterministic — rules only, never a model choice — over the order row, its `order_events` trail and the rider's presence in the location store. "Late" is measured against `promised_at`, never the ETA. The reasons and their precedence (a constant ladder in `internal/support/delays.go`, thresholds recorded in DECISIONS 65):
+
+1. `PAYMENT_PENDING` — PLACED and payment unsettled.
+2. `RESTAURANT_SLOW_TO_ACCEPT` — PLACED, paid, unaccepted past the accept limit.
+3. `KITCHEN_DELAY` — ACCEPTED past the prep window (the window runs from the ACCEPTED event).
+4. `NO_RIDER_AVAILABLE` — READY with no assigned rider.
+5. `RIDER_OFFLINE` — assigned rider silent past the location store's own freshness rule (decision 8).
+6. `TRAVEL_DELAY` — en route with a rider confirmed online.
+7. `NOT_LATE` — inside the late grace, or delivered or cancelled (nothing left to be late for, DECISIONS 66).
+8. `UNKNOWN` — late with none of the above matching.
+
+`GET /api/admin/delays` (admin only) lists the currently late orders with status, promised time, minutes late and reason, most overdue first, bounded to 100 rows with a `truncated` flag. The model explains a reason; it never chooses one.
 
 ## 12. Bonus
 
@@ -351,6 +365,8 @@ Integration tests run against real Postgres and Redis with `go test -race`.
 - Accept racing expiry and cancel leaves `active_orders` and `reserved_orders` correct.
 - Concurrent creates with one idempotency key give one order.
 - Forged, stale and duplicate webhooks change nothing.
+- Every delay reason classifies from its seeded order state; the fallback triggers (error, rate limit, empty answer, no tool, wrong status, wrong time, exhausted rounds) and the no-key path answer from the template, all against a fake Gemini over the real SDK wire.
+- Prompt injection in the question cannot fake a status or read another customer's order: the tools stay bound to the caller, and contradictory answers fall back.
 - Every illegal state transition returns 409.
 - An expired offer raises `ignored_streak` and sets `cooldown_until`. The rider is skipped during the cooldown and eligible after it, and accepting resets both.
 - A duplicate expiry job or a cancellation adds no penalty, and neither changes `idle_since`.
@@ -378,5 +394,5 @@ Docker Compose for local use; in production, the two app containers (api and wor
 | `IGNORE_COOLDOWN_BASE`, `IGNORE_COOLDOWN_MAX` | `30s`, `10m` |
 | `DISPATCH_MAX_WAIT` | `1h` — a READY order older than this is no longer dispatched or offered; it stays READY |
 | `IDLE_BAND_M`, `IDLE_CAP` | `0` (off), `10m` |
-| `LLM_API_KEY`, `LLM_MODEL` | optional |
+| `LLM_API_KEY`, `LLM_MODEL` | optional; no key = template answers only; model default `gemini-3.5-flash-lite` |
 

@@ -4,7 +4,7 @@ Order dispatch and live rider tracking backend made in Golang, with a React fron
 
 ## Status
 
-Steps 1 to 5 of `docs/MILESTONES.md` are done: auth (register, login, JWT
+Steps 1 to 7 of `docs/MILESTONES.md` are done: auth (register, login, JWT
 middleware with role and ownership guards), seeded admin, eval actors, the
 order flow — idempotent creation whose request hash includes the
 restaurant, the transition table with role and payment gates, order
@@ -23,9 +23,25 @@ carrying the order id, the status and the ETA (`eta`, `eta_seconds`,
 `{"duplicate":true}`, a reused id with a different payload 409), checks
 the amount against the total and records `REFUND_REQUIRED` for a
 cancelled order.
+AI support is live too: `POST /api/support/ask` (customer only, question
+capped at 500 characters) answers "where is my order?" and "why is it
+late?" from real order data through tool calls — `list_my_orders`,
+`get_order`, `get_order_timeline`, `get_eta` (the same estimate the
+tracking stream reports) and `classify_delay` — with every tool bound to
+the caller's JWT, so the model can never read another customer's orders.
+The model is Gemini through the official Go SDK's Interactions API with
+`store: false`, one 8-second deadline and at most 4 tool rounds; every
+failure, timeout, rate limit, empty, ungrounded or contradictory answer
+falls back to a deterministic template that speaks the real status, ETA
+and delay reason, and the customer still gets 200 — with no `LLM_API_KEY`
+the template always answers. Delay reasons are rules, never model
+choices: `PAYMENT_PENDING`, `RESTAURANT_SLOW_TO_ACCEPT`,
+`KITCHEN_DELAY`, `NO_RIDER_AVAILABLE`, `RIDER_OFFLINE`, `TRAVEL_DELAY`,
+`NOT_LATE`, `UNKNOWN`, measured against `promised_at`; `GET
+/api/admin/delays` lists the late orders for ops with their reason,
+bounded to 100 rows.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). The remaining steps build AI support and
-the simulator on top.
+manual suite (`test/manual/`). The remaining step builds the simulator.
 
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only
@@ -45,6 +61,8 @@ never lands in a URL.
 - Server-Sent Events for order tracking (`GET /api/orders/:id/track`, also
   with `?access_token=` for browser EventSource)
 - JWT auth with bcrypt password hashing (role authorization middleware)
+- Google Gen AI Go SDK (`google.golang.org/genai`) for the Interactions
+  API support assistant, storage off
 
 ## Quick start
 
