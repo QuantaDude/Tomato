@@ -311,7 +311,7 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
 {"id":"<event id>","type":"payment.succeeded","data":{"order_id":"<order uuid>","amount":250.00}}
 ```
 
-The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The signature component is `v1`, not `v`. The event `id` is the provider's own non-empty string — a UUID is fine but never required, and `payment_events.provider_event_id` is TEXT — because the brief only says `id` (DECISIONS 57).
+The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The signature component is `v1`, not `v`. The event `id` is the provider's own non-empty string — a UUID is fine but never required, and `payment_events.provider_event_id` is TEXT — because the brief only says `id` (DECISIONS 60).
 
 1. Read the raw body (64 KB limit) before any JSON parsing.
 2. Parse `X-Signature`. Reject a timestamp more than 300 s from server time.
