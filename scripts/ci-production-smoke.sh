@@ -105,7 +105,9 @@ assert_status POST "/api/orders/$ORDER_ID/status" 409 \
 grep -q 'payment_required' /tmp/smoke-body.json
 
 echo "== the signed webhook pays the order"
-EVENT_ID=$(cat /proc/sys/kernel/random/uuid)
+# a provider-style id, deliberately not a UUID: the brief only says "id"
+# (DECISIONS 60), so the smoke proves that spelling works end to end
+EVENT_ID="evt_smoke_$RANDOM$RANDOM"
 WEBHOOK_BODY='{"id":"'"$EVENT_ID"'","type":"payment.succeeded","data":{"order_id":"'"$ORDER_ID"'","amount":250.00}}'
 sign_webhook "$WEBHOOK_BODY"
 assert_status POST /api/payments/webhook 200 "$WEBHOOK_BODY" "" "X-Signature: $WEBHOOK_SIGNATURE"

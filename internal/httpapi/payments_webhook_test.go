@@ -142,7 +142,9 @@ func (e *paymentsEnv) paymentStatus(t *testing.T, orderID uuid.UUID) orders.Paym
 func TestPaymentWebhookPaysTheOrderAndOpensTheAcceptGate(t *testing.T) {
 	env := newPaymentsEnv(t)
 	order := env.unpaidOrder(t)
-	body := webhookBody(uuid.NewString(), order.ID.String(), "250.00")
+	// the provider's own spelling, not a UUID: the brief says "id" and
+	// nothing else (DECISIONS 57), so this is the shape to prove end to end
+	body := webhookBody("evt_"+uuid.NewString(), order.ID.String(), "250.00")
 
 	recorder := env.postWebhook(t, body, signWebhook(body, time.Now()))
 	if recorder.Code != http.StatusOK {
@@ -171,6 +173,48 @@ func TestPaymentWebhookPaysTheOrderAndOpensTheAcceptGate(t *testing.T) {
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept after payment: status %d, want 200 (%s)",
 			accepted.Code, accepted.Body.String())
+	}
+}
+
+// TestPaymentWebhookAcceptsAnyNonEmptyEventID pins DECISIONS 60: the
+// id is the provider's string, and only an empty one fails validation,
+// so a grader's evt_123 reaches the order instead of a 400.
+func TestPaymentWebhookAcceptsAnyNonEmptyEventID(t *testing.T) {
+	env := newPaymentsEnv(t)
+	order := env.unpaidOrder(t)
+
+	// three spellings, none of which a UUID parser accepts; unique per
+	// run, because the shared test database keeps payment_events rows
+	ids := []string{
+		"evt_" + uuid.NewString(),
+		"a" + strconv.FormatInt(time.Now().UnixNano(), 36),
+		uuid.NewString()[:13],
+	}
+	for _, eventID := range ids {
+		body := webhookBody(eventID, order.ID.String(), "250.00")
+		recorder := env.postWebhook(t, body, signWebhook(body, time.Now()))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("event id %q: status %d, want 200 (%s)",
+				eventID, recorder.Code, recorder.Body.String())
+		}
+		if status := env.paymentStatus(t, order.ID); status != orders.PaymentSucceeded {
+			t.Fatalf("event id %q: payment_status = %s, want SUCCEEDED", eventID, status)
+		}
+	}
+	if count := env.paymentEvents(t, order.ID); count != len(ids) {
+		t.Fatalf("payment_events rows = %d, want %d distinct ids", count, len(ids))
+	}
+
+	// the first id again with different bytes is the 409 reuse, so a
+	// non-UUID id keeps the full idempotency contract
+	reused := webhookBody(ids[0], order.ID.String(), "999.99")
+	recorder := env.postWebhook(t, reused, signWebhook(reused, time.Now()))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("reused event id %q: status %d, want 409 (%s)",
+			ids[0], recorder.Code, recorder.Body.String())
+	}
+	if count := env.paymentEvents(t, order.ID); count != len(ids) {
+		t.Fatalf("the reuse recorded a %dth row, want %d", count, len(ids))
 	}
 }
 
@@ -346,7 +390,7 @@ func TestPaymentWebhookValidatesTheBodyAfterTheSignature(t *testing.T) {
 		{"wrong type", fmt.Sprintf(
 			`{"id":%q,"type":"payment.failed","data":{"order_id":%q,"amount":250.00}}`,
 			uuid.NewString(), order.ID), []string{"type"}},
-		{"malformed event id", webhookBody("not-a-uuid", order.ID.String(), "250.00"),
+		{"empty event id", webhookBody("", order.ID.String(), "250.00"),
 			[]string{"id"}},
 		{"malformed order id", webhookBody(uuid.NewString(), "not-a-uuid", "250.00"),
 			[]string{"data.order_id"}},

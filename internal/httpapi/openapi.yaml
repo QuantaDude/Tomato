@@ -328,7 +328,9 @@ paths:
         its HMAC: the raw body is read before parsing, the X-Signature
         timestamp must sit within 300 s of server time, and v1 must be
         the hex HMAC-SHA256 of "<t>.<raw body>" with the deployment's
-        WEBHOOK_SECRET, compared in constant time. A known event id
+        WEBHOOK_SECRET, compared in constant time. The event id is the
+        provider's own non-empty string (a UUID is fine but never
+        required). A known event id
         replayed with the identical payload answers {"duplicate":true}
         and changes nothing; the same id with a different payload
         answers 409. A new event id whose amount does not equal the
@@ -350,7 +352,7 @@ paths:
               type: object
               required: [id, type, data]
               properties:
-                id: { type: string, format: uuid }
+                id: { type: string, minLength: 1, description: The provider's own event id; any non-empty string, not necessarily a UUID }
                 type: { const: payment.succeeded }
                 data:
                   type: object

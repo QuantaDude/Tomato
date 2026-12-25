@@ -46,9 +46,11 @@ func NewService(db *pgxpool.Pool, secret []byte) *Service {
 	return &Service{db: db, secret: secret}
 }
 
-// Event is one parsed and validated webhook body.
+// Event is one parsed and validated webhook body. The id is the
+// provider's own string, any non-empty shape (DECISIONS 57): the brief
+// only says "id" and the column is TEXT.
 type Event struct {
-	ID      uuid.UUID
+	ID      string
 	OrderID uuid.UUID
 	Amount  string // canonical two-decimal string
 }
@@ -134,7 +136,7 @@ func (s *Service) Process(ctx context.Context, event Event, rawBody []byte) (Res
 		var stored *string
 		err := tx.QueryRow(ctx,
 			`SELECT payload_hash FROM payment_events WHERE provider_event_id = $1`,
-			event.ID.String()).Scan(&stored)
+			event.ID).Scan(&stored)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("look up the payment event: %w", err)
 		}
@@ -164,7 +166,7 @@ func (s *Service) Process(ctx context.Context, event Event, rawBody []byte) (Res
                         INSERT INTO payment_events (provider_event_id, order_id, event_type, amount, payload_hash)
                         VALUES ($1, $2, 'payment.succeeded', $3::numeric, $4)
                         ON CONFLICT (provider_event_id) DO NOTHING`,
-			event.ID.String(), event.OrderID, event.Amount, hash)
+			event.ID, event.OrderID, event.Amount, hash)
 		if err != nil {
 			return fmt.Errorf("record the payment event: %w", err)
 		}
@@ -174,7 +176,7 @@ func (s *Service) Process(ctx context.Context, event Event, rawBody []byte) (Res
 			var concurrent string
 			if err := tx.QueryRow(ctx,
 				`SELECT payload_hash FROM payment_events WHERE provider_event_id = $1`,
-				event.ID.String()).Scan(&concurrent); err != nil {
+				event.ID).Scan(&concurrent); err != nil {
 				return fmt.Errorf("load the known payment event: %w", err)
 			}
 			if concurrent != hash {
