@@ -26,25 +26,33 @@ func etaNumeric(at, now time.Time) (seconds, minutes int64) {
 	return seconds, minutes
 }
 
-// eta returns the estimated delivery time for the order's current stage,
-// section 8's table, or false when the order can no longer be delivered.
-func eta(order orders.Order, pickup orders.Drop, pos *riders.PingEvent, now time.Time) (time.Time, bool) {
+// eta returns the estimated delivery time for the order's stage
+// (section 8's table), or false when the order can no longer be
+// delivered. stops are the earlier batched stops (DECISIONS 61).
+func eta(order orders.Order, pickup orders.Drop, pos *riders.PingEvent,
+	stops []orders.Drop, now time.Time) (time.Time, bool) {
 	switch order.Status {
 	case orders.StatusDelivered, orders.StatusCancelled:
 		return time.Time{}, false
 	}
+	if order.Status == orders.StatusPickedUp {
+		// the food is with the rider; without a position the route is
+		// priced from the restaurant, the best remaining estimate
+		fromLat, fromLng := pickup.Lat, pickup.Lng
+		if pos != nil {
+			fromLat, fromLng = pos.Lat, pos.Lng
+		}
+		var total time.Duration
+		for _, stop := range stops {
+			total += geo.TravelTime(geo.DistanceM(fromLat, fromLng, stop.Lat, stop.Lng))
+			fromLat, fromLng = stop.Lat, stop.Lng
+		}
+		total += geo.TravelTime(geo.DistanceM(
+			fromLat, fromLng, order.DeliveryLat, order.DeliveryLng))
+		return now.Add(total), true
+	}
 	restToDrop := geo.TravelTime(geo.DistanceM(
 		pickup.Lat, pickup.Lng, order.DeliveryLat, order.DeliveryLng))
-	if order.Status == orders.StatusPickedUp {
-		// the food is with the rider; without a position the best
-		// remaining estimate is the restaurant-to-drop leg
-		if pos == nil {
-			return now.Add(restToDrop), true
-		}
-		toDrop := geo.TravelTime(geo.DistanceM(
-			pos.Lat, pos.Lng, order.DeliveryLat, order.DeliveryLng))
-		return now.Add(toDrop), true
-	}
 	// the kitchen's remaining prep: the default window counts from
 	// creation until READY; after READY the food is done
 	prep := time.Duration(0)

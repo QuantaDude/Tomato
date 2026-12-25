@@ -101,8 +101,7 @@ func (s *Server) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 
 // parseWebhookRequest validates the provider's shape and normalizes
 // the amount to the canonical two-decimal string. The event id is any
-// non-empty string the provider chose (DECISIONS 57): the brief says
-// "id", not a UUID, and the column is TEXT.
+// non-empty string (DECISIONS 60); the column is TEXT.
 func (s *Server) parseWebhookRequest(req webhookRequest) (payments.Event, []string) {
 	var fields []string
 	eventID := strings.TrimSpace(req.ID)

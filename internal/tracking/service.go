@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -79,6 +80,14 @@ func (s *Service) Open(ctx context.Context, orderID uuid.UUID) (*Stream, *Event,
 				"order_id", orderID, "error", err)
 		}
 	}
+	// the snapshot prices the picked-up route through any earlier stop
+	// the rider still carries; a failed read degrades to the direct leg
+	stream.stops, err = s.batchedStops(ctx, order)
+	if err != nil {
+		s.log.Error("read the rider's earlier stops",
+			"order_id", orderID, "error", err)
+		stream.stops = nil
+	}
 	snapshot, err := stream.snapshotEvent()
 	if err != nil {
 		sub.Close()
@@ -100,6 +109,48 @@ func (s *Service) pickup(ctx context.Context, restaurantID uuid.UUID) (orders.Dr
 		return orders.Drop{}, fmt.Errorf("load the pickup location: %w", err)
 	}
 	return pickup, nil
+}
+
+// batchedStops returns the earlier stops of a picked-up order (in
+// serving order, DECISIONS 61): the rider's other undelivered picked-up
+// orders picked up earlier. The order's own row ends the prefix.
+func (s *Service) batchedStops(ctx context.Context, order orders.Order) ([]orders.Drop, error) {
+	if s.db == nil || order.AssignedRiderID == nil || order.Status != orders.StatusPickedUp {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT o.id, o.delivery_lat, o.delivery_lng
+		  FROM orders o
+		  JOIN order_events e ON e.order_id = o.id
+		   AND e.event_type = 'status_changed' AND e.payload->>'to' = 'PICKED_UP'
+		 WHERE o.assigned_rider_id = $1 AND o.status = 'PICKED_UP'
+		 ORDER BY e.created_at, o.id`, *order.AssignedRiderID)
+	if err != nil {
+		return nil, fmt.Errorf("load the rider's carried orders: %w", err)
+	}
+	type carried struct {
+		ID          uuid.UUID
+		DeliveryLat float64
+		DeliveryLng float64
+	}
+	withRider, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (carried, error) {
+		var c carried
+		err := row.Scan(&c.ID, &c.DeliveryLat, &c.DeliveryLng)
+		return c, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect the rider's carried orders: %w", err)
+	}
+	stops := make([]orders.Drop, 0, len(withRider))
+	for _, c := range withRider {
+		if c.ID == order.ID {
+			return stops, nil
+		}
+		stops = append(stops, orders.Drop{Lat: c.DeliveryLat, Lng: c.DeliveryLng})
+	}
+	// the order is no longer picked up (a delivery raced the read): the
+	// direct leg is the honest estimate
+	return nil, nil
 }
 
 // position reads the rider's live position and last-ping time from the

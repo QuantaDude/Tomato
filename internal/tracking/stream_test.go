@@ -207,6 +207,55 @@ func TestLocationEventsETAShrinksTowardTheDrop(t *testing.T) {
 	}
 }
 
+// TestLocationEventsCountTheCarriedStops pins the second customer's
+// view (section 8, DECISIONS 61): a rider carrying an earlier order
+// chains that drop into the ETA, promising the detour, not the direct leg.
+func TestLocationEventsCountTheCarriedStops(t *testing.T) {
+	svc := newTestService(t)
+	newPickedUpStream := func() *Stream {
+		stream := newTestStream(t, svc, uuid.New(), true)
+		stream.order.Status = orders.StatusPickedUp
+		stream.lastStatus = orders.StatusPickedUp
+		return stream
+	}
+
+	direct := newPickedUpStream()
+	carrying := newPickedUpStream()
+	// the earlier drop sits 1 km behind the rider: the detour through it
+	// adds 2 km over the direct 3 km leg to this order's drop
+	carrying.stops = []orders.Drop{
+		{Lat: 28.60 - meridianDegrees(1000), Lng: 77.20},
+	}
+
+	readLocation := func(stream *Stream) LocationEvent {
+		t.Helper()
+		pushPing(t, stream, riders.PingEvent{Lat: 28.60, Lng: 77.20, Ts: 1})
+		events := stream.Drain(context.Background())
+		if len(events) != 1 || events[0].Name != eventNameLocation {
+			t.Fatalf("the ping produced %v, want one location event", events)
+		}
+		var payload LocationEvent
+		if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+			t.Fatalf("decode location event: %v", err)
+		}
+		if payload.ETA == nil {
+			t.Fatalf("the location event carries no ETA: %s", events[0].Data)
+		}
+		return payload
+	}
+
+	directEvent := readLocation(direct)
+	carryingEvent := readLocation(carrying)
+	if !carryingEvent.ETA.After(*directEvent.ETA) {
+		t.Fatalf("the carrying rider's ETA %s does not count the earlier stop (direct %s)",
+			carryingEvent.ETA.Format(time.RFC3339), directEvent.ETA.Format(time.RFC3339))
+	}
+	want := time.Duration(travelSeconds(2000)) * time.Second
+	if diff := carryingEvent.ETA.Sub(*directEvent.ETA); diff < want-time.Second || diff > want+time.Second {
+		t.Fatalf("the detour added %s of ETA, want the 2 km detour leg %s", diff, want)
+	}
+}
+
 // TestEveryEventCarriesTheEnvelope pins the hardening contract: every
 // event carries top-level order_id, status and the ETA triple, and the
 // location event nests the rider the way the snapshot does.

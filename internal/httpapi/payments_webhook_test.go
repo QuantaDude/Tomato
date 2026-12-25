@@ -143,7 +143,7 @@ func TestPaymentWebhookPaysTheOrderAndOpensTheAcceptGate(t *testing.T) {
 	env := newPaymentsEnv(t)
 	order := env.unpaidOrder(t)
 	// the provider's own spelling, not a UUID: the brief says "id" and
-	// nothing else (DECISIONS 57), so this is the shape to prove end to end
+	// nothing else (DECISIONS 60), so this is the shape to prove end to end
 	body := webhookBody("evt_"+uuid.NewString(), order.ID.String(), "250.00")
 
 	recorder := env.postWebhook(t, body, signWebhook(body, time.Now()))

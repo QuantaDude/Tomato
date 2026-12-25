@@ -47,7 +47,7 @@ func NewService(db *pgxpool.Pool, secret []byte) *Service {
 }
 
 // Event is one parsed and validated webhook body. The id is the
-// provider's own string, any non-empty shape (DECISIONS 57): the brief
+// provider's own string, any non-empty shape (DECISIONS 60): the brief
 // only says "id" and the column is TEXT.
 type Event struct {
 	ID      string

@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/geo"
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
@@ -863,6 +864,141 @@ func TestStreamRefreshRendersTheAssignedRiderPosition(t *testing.T) {
 	if math.Abs(location.Rider.Lng-wantLng) > 1e-4 || math.Abs(location.Rider.Lat-28.61) > 1e-4 {
 		t.Fatalf("location = %v/%v, want the pinged 28.61/%v",
 			location.Rider.Lat, location.Rider.Lng, wantLng)
+	}
+}
+
+// readyOrderDroppingAt is readyOrder with a chosen drop, so two orders
+// of one rider can sit at clearly different delivery points.
+func (e *streamEnv) readyOrderDroppingAt(t *testing.T, key string, drop orders.Drop) orders.Order {
+	t.Helper()
+	ctx := context.Background()
+	service := orders.NewService(e.pool)
+	order, created, err := service.Create(ctx, key, orders.CreateInput{
+		CustomerID:   e.customer.ID,
+		RestaurantID: e.restaurant.ID,
+		Items:        []orders.Item{{Name: "Biryani", Qty: 1, Price: json.Number("250.00")}},
+		Drop:         &drop,
+	})
+	if err != nil || !created {
+		t.Fatalf("create order: created=%v err=%v", created, err)
+	}
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE orders SET payment_status = 'SUCCEEDED' WHERE id = $1`, order.ID); err != nil {
+		t.Fatalf("pay order: %v", err)
+	}
+	for _, to := range []orders.Status{orders.StatusAccepted, orders.StatusReady} {
+		order, err = service.Transition(ctx, orders.TransitionInput{
+			OrderID: order.ID, ActorID: e.restaurant.ID,
+			Role: auth.RoleRestaurant, To: to,
+		})
+		if err != nil {
+			t.Fatalf("move order to %s: %v", to, err)
+		}
+	}
+	return order
+}
+
+// legsOf is the section 8 travel time for a list of points, the
+// expectation the ETA math must match.
+func legsOf(points ...orders.Drop) time.Duration {
+	total := time.Duration(0)
+	for i := 1; i < len(points); i++ {
+		total += geo.TravelTime(geo.DistanceM(
+			points[i-1].Lat, points[i-1].Lng, points[i].Lat, points[i].Lng))
+	}
+	return total
+}
+
+// TestPickedUpETAIncludesTheEarlierOrderOfTheSameRider pins section 8's
+// "including any earlier batched stop" (DECISIONS 61): one rider
+// carrying two orders prices the second one's ETA through the first.
+func TestPickedUpETAIncludesTheEarlierOrderOfTheSameRider(t *testing.T) {
+	env := newStreamEnv(t)
+	// the rider starts at the restaurant; the first order drops 1 km
+	// east, the second 3 km north: the detour is clearly longer than
+	// the direct leg
+	rest := orders.Drop{Lat: 28.61, Lng: 77.20}
+	firstDrop := orders.Drop{Lat: 28.61, Lng: 77.20 + 1000.0/100000}
+	secondDrop := orders.Drop{Lat: 28.61 + 3000.0/6371000.0*180/math.Pi, Lng: 77.20}
+
+	first := env.readyOrderDroppingAt(t, "carry-first-"+uuid.NewString(), firstDrop)
+	second := env.readyOrderDroppingAt(t, "carry-second-"+uuid.NewString(), secondDrop)
+
+	// capacity 2: the same rider takes both orders, first then second
+	firstOffer := env.offerRider(t, first.ID)
+	env.acceptOffer(t, first.ID, firstOffer)
+	secondOffer := env.offerRider(t, second.ID)
+	env.acceptOffer(t, second.ID, secondOffer)
+
+	env.pingRiderAt(t, 0)
+	env.moveOrderTo(t, first.ID, "PICKED_UP")
+	env.moveOrderTo(t, second.ID, "PICKED_UP")
+
+	readSnapshotETA := func(orderID uuid.UUID) *int64 {
+		t.Helper()
+		stream := env.openStream(t,
+			"/api/orders/"+orderID.String()+"/track", env.customer.Token)
+		raw := stream.nextEvent(t, "snapshot", "the snapshot")
+		var snapshot struct {
+			Status     string `json:"status"`
+			ETASeconds *int64 `json:"eta_seconds"`
+		}
+		if err := json.Unmarshal(raw, &snapshot); err != nil {
+			t.Fatalf("decode snapshot: %v (%s)", err, string(raw))
+		}
+		if snapshot.Status != "PICKED_UP" {
+			t.Fatalf("snapshot status = %s, want PICKED_UP", snapshot.Status)
+		}
+		if snapshot.ETASeconds == nil {
+			t.Fatalf("the snapshot carries no eta_seconds: %s", string(raw))
+		}
+		return snapshot.ETASeconds
+	}
+
+	// the second customer's ETA chains the first drop: rest -> firstDrop
+	// -> secondDrop; the first customer's is the direct leg
+	secondETA := readSnapshotETA(second.ID)
+	firstETA := readSnapshotETA(first.ID)
+	wantDetour := int64(legsOf(rest, firstDrop, secondDrop).Seconds())
+	wantDirect := int64(legsOf(rest, firstDrop).Seconds())
+	if *secondETA < wantDetour-30 || *secondETA > wantDetour+30 {
+		t.Fatalf("second eta_seconds = %d, want the detour legs ~%d", *secondETA, wantDetour)
+	}
+	if *firstETA < wantDirect-30 || *firstETA > wantDirect+30 {
+		t.Fatalf("first eta_seconds = %d, want the direct leg ~%d", *firstETA, wantDirect)
+	}
+	if *secondETA <= *firstETA {
+		t.Fatalf("the carried order's ETA %d does not exceed the first's %d",
+			*secondETA, *firstETA)
+	}
+
+	// delivering the first order clears the detour: the second
+	// customer's next location event prices the direct remaining leg
+	env.moveOrderTo(t, first.ID, "DELIVERED")
+
+	// the stream opens before the ping: pub/sub does not replay
+	secondStream := env.openStream(t,
+		"/api/orders/"+second.ID.String()+"/track", env.customer.Token)
+	secondStream.nextEvent(t, "snapshot", "the reopened snapshot")
+	env.pingRiderAt(t, 100)
+	raw := secondStream.nextEvent(t, "location", "the ping after the delivery")
+	var location struct {
+		ETASeconds *int64 `json:"eta_seconds"`
+	}
+	if err := json.Unmarshal(raw, &location); err != nil {
+		t.Fatalf("decode location event: %v (%s)", err, string(raw))
+	}
+	if location.ETASeconds == nil {
+		t.Fatalf("the location event carries no eta_seconds: %s", string(raw))
+	}
+	near := orders.Drop{Lat: 28.61, Lng: 77.20 + 100.0/100000}
+	wantDirectRemaining := int64(legsOf(near, secondDrop).Seconds())
+	if *location.ETASeconds < wantDirectRemaining-30 || *location.ETASeconds > wantDirectRemaining+30 {
+		t.Fatalf("eta_seconds after the delivery = %d, want the direct leg ~%d",
+			*location.ETASeconds, wantDirectRemaining)
+	}
+	if *location.ETASeconds >= *secondETA {
+		t.Fatalf("the detour did not clear: %d then %d", *secondETA, *location.ETASeconds)
 	}
 }
 

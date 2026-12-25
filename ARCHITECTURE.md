@@ -296,7 +296,7 @@ sequenceDiagram
 |---|---|
 | No rider yet | remaining prep + default pickup time + restaurant to drop |
 | Rider assigned | max(remaining prep, rider to restaurant) + restaurant to drop |
-| Picked up | rider to drop, including any earlier batched stop |
+| Picked up | rider to drop, including any earlier batched stop: the drops of the rider's other still-carried orders picked up earlier (DECISIONS 61) |
 
 `promised_at` is set at creation and defines "late": creation + 15 min prep + road-adjusted travel from the restaurant to the drop (haversine × 1.3 at 20 km/h, `internal/geo`) + 5 min buffer.
 

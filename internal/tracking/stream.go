@@ -106,6 +106,7 @@ type Stream struct {
 	sub          *Subscriber
 	order        orders.Order
 	pickup       orders.Drop
+	stops        []orders.Drop
 	pos          *riders.PingEvent
 	done         bool
 	lastStatus   orders.Status
@@ -171,6 +172,7 @@ func (st *Stream) Refresh(ctx context.Context) ([]Event, error) {
 	}
 	st.order = order
 	st.pickup = pickup
+	st.refreshStops(ctx, order)
 
 	var events []Event
 	if order.Status != st.lastStatus {
@@ -187,6 +189,23 @@ func (st *Stream) Refresh(ctx context.Context) ([]Event, error) {
 		}
 	}
 	return events, nil
+}
+
+// refreshStops re-reads the earlier stops whenever the view is picked
+// up: the other order's pickup and delivery publish on its own channel.
+// A failed read keeps the previous stops (DECISIONS 61).
+func (st *Stream) refreshStops(ctx context.Context, order orders.Order) {
+	if order.Status != orders.StatusPickedUp || order.AssignedRiderID == nil {
+		st.stops = nil
+		return
+	}
+	stops, err := st.svc.batchedStops(ctx, order)
+	if err != nil {
+		st.svc.log.Error("read the rider's earlier stops",
+			"order_id", order.ID, "error", err)
+		return
+	}
+	st.stops = stops
 }
 
 // applyOrderMessage folds one order-channel message into the view and
@@ -319,7 +338,7 @@ func (st *Stream) locationEvent(ping riders.PingEvent) []Event {
 // event can never disagree; a terminal view carries none of them.
 func (st *Stream) etaFields() (at *time.Time, seconds, minutes *int64) {
 	now := time.Now()
-	etaAt, ok := eta(st.order, st.pickup, st.pos, now)
+	etaAt, ok := eta(st.order, st.pickup, st.pos, st.stops, now)
 	if !ok {
 		return nil, nil, nil
 	}

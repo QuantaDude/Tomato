@@ -34,6 +34,7 @@ type etaFixture struct {
 	status   orders.Status
 	rider    *uuid.UUID
 	pos      *riders.PingEvent
+	stops    []orders.Drop
 	age      time.Duration
 	wantLegs time.Duration // the wanted ETA offset from now
 }
@@ -52,6 +53,8 @@ func TestETAStages(t *testing.T) {
 	// a pickup position 500 m south of the drop
 	pickedPos := &riders.PingEvent{Lat: 28.60 + meridianDegrees(2500), Lng: 77.20}
 	toDrop := time.Duration(travelSeconds(500)) * time.Second
+	// the leg a chained stop adds: stop-to-drop, 2 km
+	toDrop2km := time.Duration(travelSeconds(2000)) * time.Second
 
 	prep := orders.DefaultPrepTime
 	cases := []etaFixture{
@@ -97,6 +100,37 @@ func TestETAStages(t *testing.T) {
 			rider:    &rider,
 			wantLegs: restToDrop,
 		},
+		{
+			// section 8: the picked-up leg includes any earlier batched
+			// stop, so the second customer's ETA counts the first drop
+			name:   "PICKED_UP carrying an earlier order: both legs chained",
+			status: orders.StatusPickedUp,
+			rider:  &rider,
+			pos:    &riders.PingEvent{Lat: 28.60, Lng: 77.20},
+			stops: []orders.Drop{
+				// one stop 1 km north of the restaurant, 2 km south of the drop
+				{Lat: 28.60 + meridianDegrees(1000), Lng: 77.20},
+			},
+			wantLegs: time.Duration(travelSeconds(1000))*time.Second + toDrop2km,
+		},
+		{
+			name:   "PICKED_UP carrying two earlier orders: three legs chained",
+			status: orders.StatusPickedUp,
+			rider:  &rider,
+			pos:    &riders.PingEvent{Lat: 28.60, Lng: 77.20},
+			stops: []orders.Drop{
+				{Lat: 28.60 + meridianDegrees(1000), Lng: 77.20},
+				{Lat: 28.60 + meridianDegrees(2000), Lng: 77.20},
+			},
+			wantLegs: time.Duration(travelSeconds(3000)) * time.Second,
+		},
+		{
+			name:     "PICKED_UP with a stop but no position: the stop chains from the restaurant",
+			status:   orders.StatusPickedUp,
+			rider:    &rider,
+			stops:    []orders.Drop{{Lat: 28.60 + meridianDegrees(1500), Lng: 77.20}},
+			wantLegs: time.Duration(travelSeconds(3000)) * time.Second,
+		},
 	}
 
 	now := time.Now()
@@ -110,7 +144,7 @@ func TestETAStages(t *testing.T) {
 		if tc.rider != nil {
 			order.AssignedRiderID = tc.rider
 		}
-		got, ok := eta(order, pickup, tc.pos, now)
+		got, ok := eta(order, pickup, tc.pos, tc.stops, now)
 		if !ok {
 			t.Fatalf("%s: eta reported no estimate", tc.name)
 		}
@@ -129,7 +163,7 @@ func TestETATerminalStatusesHaveNoEstimate(t *testing.T) {
 			DeliveryLat: 28.61, DeliveryLng: 77.21,
 			CreatedAt: time.Now(),
 		}
-		if _, ok := eta(order, pickup, nil, time.Now()); ok {
+		if _, ok := eta(order, pickup, nil, nil, time.Now()); ok {
 			t.Fatalf("%s: eta returned an estimate for a terminal order", status)
 		}
 	}
