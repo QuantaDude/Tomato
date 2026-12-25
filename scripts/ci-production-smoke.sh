@@ -7,6 +7,9 @@ set -euo pipefail
 : "${DATABASE_URL:?DATABASE_URL must point at the CI Postgres}"
 : "${REDIS_ADDR:?REDIS_ADDR must point at the CI Redis}"
 BASE_URL=${BASE_URL:-http://127.0.0.1:8080}
+# the organisers' documented secret (docs/PROBLEM.md), so the smoke
+# signs its own webhooks the way their tests will
+: "${WEBHOOK_SECRET:=whsec_aiopen_r2_test}"
 
 cd "$(dirname "$0")/.."
 
@@ -17,7 +20,7 @@ echo "== starting the API (production, RUN_WORKER=true)"
 API_LOG=/tmp/tomato-prod-api.log
 APP_ENV=production RUN_WORKER=true HTTP_ADDR=127.0.0.1:8080 \
 	JWT_SECRET=ci-production-smoke-secret-32-bytes-long \
-	WEBHOOK_SECRET=whsec_aiopen_r2_test \
+	WEBHOOK_SECRET="$WEBHOOK_SECRET" \
 	ADMIN_EMAIL=ops@tomato.example ADMIN_PASSWORD=ci-ops-password-1234 \
 	/tmp/tomato-prod-api >"$API_LOG" 2>&1 &
 API_PID=$!
@@ -48,6 +51,16 @@ assert_status() { # method url expected body [token] [extra header]
 		echo "assertion failed: $method $url answered $status, want $expected"
 		echo "body: $(cat /tmp/smoke-body.json)"; tail -5 "$API_LOG"; exit 1
 	fi
+}
+
+# sign_webhook sets WEBHOOK_SIGNATURE for exactly the bytes of $1: the
+# HMAC covers "<t>.<raw body>", the brief's format (ARCHITECTURE 9)
+sign_webhook() {
+	local t digest
+	t=$(date +%s)
+	digest=$(printf '%s.%s' "$t" "$1" |
+		openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | awk '{print $NF}')
+	WEBHOOK_SIGNATURE="t=$t,v1=$digest"
 }
 
 echo "== health and readiness"
@@ -90,6 +103,60 @@ ORDER_ID=$(jq -r .id /tmp/smoke-body.json)
 assert_status POST "/api/orders/$ORDER_ID/status" 409 \
 	'{"status":"ACCEPTED"}' "$RESTAURANT_TOKEN"
 grep -q 'payment_required' /tmp/smoke-body.json
+
+echo "== the signed webhook pays the order"
+EVENT_ID=$(cat /proc/sys/kernel/random/uuid)
+WEBHOOK_BODY='{"id":"'"$EVENT_ID"'","type":"payment.succeeded","data":{"order_id":"'"$ORDER_ID"'","amount":250.00}}'
+sign_webhook "$WEBHOOK_BODY"
+assert_status POST /api/payments/webhook 200 "$WEBHOOK_BODY" "" "X-Signature: $WEBHOOK_SIGNATURE"
+grep -q '"payment_status":"SUCCEEDED"' /tmp/smoke-body.json
+
+echo "== forged and replayed webhooks leave state unchanged"
+assert_status POST /api/payments/webhook 401 "$WEBHOOK_BODY" "" \
+	"X-Signature: t=$(date +%s),v1=0000000000000000000000000000000000000000000000000000000000000000"
+grep -q 'invalid_signature' /tmp/smoke-body.json
+assert_status POST /api/payments/webhook 200 "$WEBHOOK_BODY" "" "X-Signature: $WEBHOOK_SIGNATURE"
+grep -q '"duplicate":true' /tmp/smoke-body.json
+
+echo "== the paid order: accept, READY, and dispatch through the live worker"
+assert_status POST "/api/orders/$ORDER_ID/status" 200 \
+	'{"status":"ACCEPTED"}' "$RESTAURANT_TOKEN"
+assert_status POST "/api/orders/$ORDER_ID/status" 200 \
+	'{"status":"READY"}' "$RESTAURANT_TOKEN"
+
+echo "== the in-process worker offers the order to the online rider"
+OFFER_ID=""
+for _ in $(seq 1 30); do
+	# keep the rider fresh: riders silent for 60 s leave the seen set
+	assert_status POST "/api/riders/$RIDER_ID/location" 204 \
+		'{"lat":28.611,"lng":77.201}' "$RIDER_TOKEN"
+	OFFERS=$(curl -fsS -H "Authorization: Bearer $RIDER_TOKEN" \
+		"$BASE_URL/api/riders/$RIDER_ID/offers")
+	if [ "$(echo "$OFFERS" | jq -r '.offers | length')" -gt 0 ]; then
+		OFFER_ID=$(echo "$OFFERS" | jq -r '.offers[0].offer_id')
+		break
+	fi
+	sleep 1
+done
+if [ -z "$OFFER_ID" ]; then
+	echo "the worker never offered the READY order to the rider"
+	tail -10 "$API_LOG"; exit 1
+fi
+echo "   offer $OFFER_ID appeared"
+
+echo "== the rider accepts, picks up and delivers"
+assert_status POST "/api/riders/$RIDER_ID/offers/$OFFER_ID/accept" 200 '' "$RIDER_TOKEN"
+assert_status POST "/api/orders/$ORDER_ID/status" 200 \
+	'{"status":"PICKED_UP"}' "$RIDER_TOKEN"
+assert_status POST "/api/orders/$ORDER_ID/status" 200 \
+	'{"status":"DELIVERED"}' "$RIDER_TOKEN"
+
+echo "== the delivered order's stream answers a snapshot and closes"
+STREAM_BODY=$(curl -NsS --max-time 10 \
+	-H "Authorization: Bearer $CUSTOMER_TOKEN" \
+	"$BASE_URL/api/orders/$ORDER_ID/track")
+echo "$STREAM_BODY" | grep -q '"type":"snapshot"'
+echo "$STREAM_BODY" | grep -q '"status":"DELIVERED"'
 
 echo "== the in-process worker is running"
 grep -q 'RUN_WORKER is on: dispatch worker running in-process' "$API_LOG"

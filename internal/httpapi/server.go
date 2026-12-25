@@ -17,6 +17,7 @@ import (
 	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/payments"
 	"github.com/quantadude/tomato/internal/tracking"
 )
 
@@ -35,6 +36,9 @@ type Dependencies struct {
 	// Tracking serves the SSE order stream; nil builds a default service
 	// over DB and Redis when both are present.
 	Tracking *tracking.Service
+	// WebhookSecret verifies the payment provider's HMAC; with it and a
+	// DB the payments service is built, without them the route is 500.
+	WebhookSecret []byte
 	// Enqueue sends the dispatch task after a READY commit; nil skips
 	// the fast path, which tests without a worker use.
 	Enqueue dispatch.Enqueuer
@@ -48,6 +52,7 @@ type Server struct {
 	dispatch          *dispatch.Service
 	tracking          *tracking.Service
 	enqueue           dispatch.Enqueuer
+	payments          *payments.Service
 	log               *slog.Logger
 	router            chi.Router
 	heartbeatInterval time.Duration
@@ -74,6 +79,7 @@ func NewServer(deps Dependencies) *Server {
 		dispatch:     dispatchService,
 		tracking:     trackingService,
 		enqueue:      deps.Enqueue,
+		payments:     payments.NewService(deps.DB, deps.WebhookSecret),
 		log:          deps.Logger,
 		sseShutdown:  make(chan struct{}),
 	}
@@ -94,7 +100,7 @@ func NewServer(deps Dependencies) *Server {
 		// public: accounts, the HMAC-authenticated webhook and eval hooks
 		api.Post("/auth/register", server.register)
 		api.Post("/auth/login", server.login)
-		api.Post("/payments/webhook", server.notImplemented("process payment webhook"))
+		api.Post("/payments/webhook", server.paymentWebhook)
 		api.Post("/eval/actors", server.evalActors)
 
 		api.Group(func(g chi.Router) {

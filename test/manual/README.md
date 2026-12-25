@@ -2,10 +2,8 @@
 
 HTTPyac files that exercise the real API over HTTP: the happy paths, the
 validation and authorization failures, idempotency replay and conflict, the
-order lifecycle, rider location pings, dispatch offers and SSE order
-tracking, and — clearly marked `PENDING` — the endpoints of the milestones
-that are not implemented yet (payments). Nothing here changes API behavior;
-pending requests assert the documented 501.
+order lifecycle, rider location pings, dispatch offers, the signed payment
+webhook and SSE order tracking. Nothing here changes API behavior.
 
 ## Run them
 
@@ -44,23 +42,24 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 | `authorization.http` | role matrix on create/read/transition, unauthenticated calls |
 | `rider-location.http` | ping guards (401/403), ingestion (204), validation failures |
 | `dispatch.http` | offer guards (401/403), live offer list (200, required keys), accepting a nonexistent offer (404), malformed offer id (400) |
-| `payments.http` | PENDING (Step 6): the webhook answers 501 |
+| `payments.http` | the signed webhook: stale and forged signatures (401), a real payment (200 SUCCEEDED), the identical replay (200 duplicate), a reused event id (409), and the accept gate the payment opens |
 | `tracking.http` | SSE tracking: guards (401/403/400), a stream over `?access_token=` on an order the file drives to a terminal state (snapshot then close), and the `curl -N` example for a live order |
 
 ## Caveats
 
-- `order-lifecycle.http` continues from the seeded scenarios (there is no
-  way to pay over HTTP before Step 6): the seeded transitions are one-shot.
-  Before a second full pass run `make reset-seed-dev` — it restores only the
-  records the seed owns to their documented scenarios and leaves everything
-  else (including the orders this suite created) in place. Deleting the
-  whole database for this is never necessary.
+- `order-lifecycle.http` and `payments.http` continue from the seeded
+  scenarios, so their transitions are one-shot. Before a second full pass
+  run `make reset-seed-dev` — it restores only the records the seed owns to
+  their documented scenarios and leaves everything else (including the
+  orders the other files created) in place. Deleting the whole database
+  for this is never necessary.
 - Seeded fixtures each file consumes or modifies:
   `order-lifecycle.http` consumes `dev-seed-paid-placed` and
   `dev-seed-ready-assigned` and modifies them (paid → accepted → ready →
-  picked up → delivered); every other file creates fresh orders with
-  clock-drawn idempotency keys and only reads the seeded accounts
-  (logins) and `http-client.env.json`'s stable UUIDs.
+  picked up → delivered); `payments.http` consumes `dev-seed-unpaid-placed`
+  and modifies it (unpaid → paid → accepted); every other file creates
+  fresh orders with clock-drawn idempotency keys and only reads the seeded
+  accounts (logins) and `http-client.env.json`'s stable UUIDs.
 - Running the Go integration tests does not interfere with this suite:
   the seed test seeds inside its own throwaway PostgreSQL schema and its
   own Redis logical database (TEST_SEED_REDIS_DB), never the development
@@ -68,8 +67,9 @@ idempotency keys from the clock, so the suite is rerunnable as-is.
 - Concurrent same-key races are covered by the Go integration tests
   (`TestFiftyConcurrentCreatesWithOneKeyGiveOneOrder`,
   `TestConcurrentSameKeyDifferentRestaurants`), not by this suite.
-- `payments.http` cannot demonstrate the signature check yet; the placeholder
-  request only proves the route exists and answers 501.
+- `payments.http` signs over exactly the bytes it sends: the signature
+  helpers interpolate the same JSON string into `X-Signature` and the
+  body, and the HMAC must cover both identically.
 - SSE tracking is a streaming connection, not request/response; the
   automated requests in `tracking.http` stream an order the file itself
   drives to a terminal state (one snapshot, then the close), so they

@@ -14,11 +14,17 @@ pipeline, nearest-rider queries exclude riders silent for 60 s, and the
 worker sweeps the offline ones every 10 s), dispatch (asynq worker,
 offering, offer expiry with the ignore cooldown, the reconciler safety
 net) and live tracking: `GET /api/orders/:id/track` streams Server-Sent
-events — a snapshot, then `assigned`, `location` and `status` events
-with an ETA that moves with the rider and a 15 s heartbeat, closing
-after `DELIVERED` or `CANCELLED`.
+events — a snapshot, then `assigned`, `location` and `status` events, all
+carrying the order id, the status and the ETA (`eta`, `eta_seconds`,
+`eta_minutes`), with a 15 s heartbeat and closing after `DELIVERED` or
+`CANCELLED`. The signed payment webhook is live too: `POST
+/api/payments/webhook` verifies the HMAC over `<t>.<raw body>` inside a
+300 s window, applies events idempotently (an identical replay answers
+`{"duplicate":true}`, a reused id with a different payload 409), checks
+the amount against the total and records `REFUND_REQUIRED` for a
+cancelled order.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). Steps 6 to 8 build payments, support and
+manual suite (`test/manual/`). The remaining steps build AI support and
 the simulator on top.
 
 A note on the stream's `?access_token=`: it exists for browser
@@ -128,8 +134,10 @@ seeded riders' `active_orders` is reconciled from the live assignments, so a
 rerun — or manual play in between runs — converges on the same state without
 duplicates. A rerun never rewinds, though: an order that manual play already
 progressed stays where it is, and records the seed does not own are never
-touched. One limitation remains until its milestone lands: order scenarios
-are marked paid directly (the payment webhook is Step 6). The assigned
+touched. The seed still marks its scenarios paid directly rather than
+posting webhooks, so the scenarios stay deterministic without a provider;
+the HTTP payment path is covered by `test/manual/payments.http` and the
+Go integration tests. The assigned
 READY order is assigned the way dispatch would assign it — and each
 assigned scenario also carries its ACCEPTED offer row, so dispatch and
 ops code see the consistent shape. Redis receives the

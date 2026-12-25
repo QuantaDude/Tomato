@@ -1,18 +1,65 @@
-# PENDING (Step 6): the payment webhook answers 501 not_implemented.
-# It needs the HMAC-SHA256 signature check on "<t>.<body>" (X-Signature,
-# 300 s timestamp window), payment_events insert with ON CONFLICT DO NOTHING,
-# the amount-equals-total check and payment_status updates
-# (ARCHITECTURE section 9). Until then there is no way to pay an order over
-# HTTP; the development seed marks its scenarios paid directly.
-#
-# The signing below is the brief's format exactly: the body is
-# {"id","type":"payment.succeeded","data":{"order_id","amount"}} and the
-# header is X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret,
-# "<t>.<raw body>")>, computed over exactly the bytes the webhook request
-# sends (the same JSON string is interpolated as the body), with the
-# documented sandbox webhook secret. When Step 6 lands, order-lifecycle.http
-# can copy these two requests to pay its own orders and stop consuming the
-# one-shot seeded scenarios.
+# The signed payment webhook pays an order over HTTP (ARCHITECTURE
+# section 9). The signature is the brief's format exactly: X-Signature
+# t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>,
+# computed over exactly the bytes the request sends — the same JSON
+# string is interpolated as the body — with the deployment's
+# WEBHOOK_SECRET (whsec_aiopen_r2_test in development and CI). The
+# file pays the seeded unpaid scenario (total 680.00: Biryani x2 at
+# 250.00 plus Paneer Tikka at 180.00) so it stays order-independent;
+# the event id is drawn fresh per run, so a pass without a seed reset
+# still exercises the full apply path (the scenario itself is one-shot
+# like order-lifecycle's: run `make reset-seed-dev` between passes).
+
+### Login as the seeded customer 1 (owns the unpaid scenario)
+# expect: 200
+# @name loginCustomer
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}"}
+
+> {%
+  client.global.set("customerToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Login as the scenario's restaurant
+# expect: 200
+# @name loginRestaurant
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{"email": "{{restaurantEmail}}", "password": "{{restaurantPassword}}"}
+
+> {%
+  client.global.set("restaurantToken", response.body.token);
+  client.test("status is 200", () => client.assert(response.status === 200));
+%}
+
+### Replay the seeded unpaid order (same key, same body, same customer)
+# expect: 201 with Idempotent-Replayed: true, payment_status PENDING
+# @name unpaidOrder
+POST {{baseUrl}}/api/orders
+Authorization: Bearer {{customerToken}}
+Idempotency-Key: dev-seed-unpaid-placed
+Content-Type: application/json
+
+{
+  "restaurant_id": "{{restaurant1Id}}",
+  "items": [
+    {"name": "Biryani", "qty": 2, "price": 250.00},
+    {"name": "Paneer Tikka", "qty": 1, "price": 180.00}
+  ]
+}
+
+> {%
+  client.global.set("unpaidOrderId", response.body.id);
+  client.test("status is 201", () => client.assert(response.status === 201));
+  client.test("replay header", () =>
+    client.assert(response.headers.headers["idempotent-replayed"] === "true"));
+  client.test("the scenario is unpaid before the webhook", () =>
+    client.assert(response.body.payment_status === "PENDING"));
+%}
 
 ### Sign the webhook payload (healthz is the script's carrier request)
 # expect: 200
@@ -20,26 +67,74 @@ GET {{baseUrl}}/healthz
 
 > {%
   const crypto = require('crypto');
-  const webhookSecret = 'whsec_aiopen_r2_test';
+  const secret = 'whsec_aiopen_r2_test';
+  const hmac = (t, body) =>
+    crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
+
   const body = JSON.stringify({
-    id: '00000000-0000-4000-8000-0000000000f1',
+    id: crypto.randomUUID(),
     type: 'payment.succeeded',
     data: {
-      order_id: '00000000-0000-4000-8000-000000000000',
-      amount: 250.00,
+      order_id: client.global.get('unpaidOrderId'),
+      amount: 680.00,
     },
   });
   const t = Math.floor(Date.now() / 1000);
-  const digest = crypto.createHmac('sha256', webhookSecret)
-    .update(`${t}.${body}`)
-    .digest('hex');
   client.global.set('webhookBody', body);
-  client.global.set('webhookSignature', `t=${t},v1=${digest}`);
+  client.global.set('webhookSignature', `t=${t},v1=${hmac(t, body)}`);
+
+  // a stale but correctly signed copy of the same event
+  const staleT = t - 400;
+  client.global.set('staleSignature', `t=${staleT},v1=${hmac(staleT, body)}`);
+
+  // a current timestamp with a zero digest: pure forgery
+  client.global.set('forgedSignature', `t=${t},v1=${'0'.repeat(64)}`);
+
+  // the same event id under a different payload: the 409 case
+  const conflictBody = JSON.stringify({
+    id: JSON.parse(body).id,
+    type: 'payment.succeeded',
+    data: {
+      order_id: client.global.get('unpaidOrderId'),
+      amount: 1.00,
+    },
+  });
+  client.global.set('conflictBody', conflictBody);
+  client.global.set('conflictSignature', `t=${t},v1=${hmac(t, conflictBody)}`);
+
   client.test("status is 200", () => client.assert(response.status === 200));
 %}
 
-### Signed webhook (the HMAC is the auth; no bearer token)
-# expect: 501 not_implemented until Step 6 lands
+### A stale timestamp is rejected even with a valid HMAC
+# expect: 401 invalid_signature
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{staleSignature}}
+
+{{webhookBody}}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+  client.test("code is invalid_signature", () =>
+    client.assert(response.body.error.code === "invalid_signature"));
+%}
+
+### A forged digest is rejected
+# expect: 401 invalid_signature
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{forgedSignature}}
+
+{{webhookBody}}
+
+> {%
+  client.test("status is 401", () => client.assert(response.status === 401));
+  client.test("code is invalid_signature", () =>
+    client.assert(response.body.error.code === "invalid_signature"));
+%}
+
+### The signed webhook pays the order
+# expect: 200 with payment_status SUCCEEDED
 POST {{baseUrl}}/api/payments/webhook
 Content-Type: application/json
 X-Signature: {{webhookSignature}}
@@ -47,6 +142,47 @@ X-Signature: {{webhookSignature}}
 {{webhookBody}}
 
 > {%
-  client.test("status is 501 while Step 6 is pending", () =>
-    client.assert(response.status === 501));
+  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("payment_status is SUCCEEDED", () =>
+    client.assert(response.body.payment_status === "SUCCEEDED"));
+%}
+
+### An identical replay changes nothing
+# expect: 200 duplicate true
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{webhookSignature}}
+
+{{webhookBody}}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("duplicate is true", () =>
+    client.assert(response.body.duplicate === true));
+%}
+
+### The same event id under a different payload conflicts
+# expect: 409 event_id_reused
+POST {{baseUrl}}/api/payments/webhook
+Content-Type: application/json
+X-Signature: {{conflictSignature}}
+
+{{conflictBody}}
+
+> {%
+  client.test("status is 409", () => client.assert(response.status === 409));
+  client.test("code is event_id_reused", () =>
+    client.assert(response.body.error.code === "event_id_reused"));
+%}
+
+### The payment opened the restaurant's accept gate
+# expect: 200 ACCEPTED
+POST {{baseUrl}}/api/orders/{{unpaidOrderId}}/status
+Authorization: Bearer {{restaurantToken}}
+Content-Type: application/json
+
+{"status": "ACCEPTED"}
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
 %}

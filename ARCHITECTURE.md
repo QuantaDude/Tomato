@@ -113,7 +113,7 @@ One error format everywhere:
 | 400 | `validation_failed`, `missing_idempotency_key` |
 | 401 / 403 | `unauthenticated`, `invalid_signature`, `forbidden` |
 | 404 | `not_found` |
-| 409 | `invalid_transition`, `payment_required`, `order_unavailable`, `email_taken` |
+| 409 | `invalid_transition`, `payment_required`, `order_unavailable`, `event_id_reused`, `email_taken` |
 | 410 | `offer_expired` |
 | 422 | `idempotency_key_reused`, `amount_mismatch` |
 | 429 | `rate_limited` |
@@ -314,10 +314,10 @@ The secret is `WEBHOOK_SECRET` (`whsec_aiopen_r2_test` in the sandbox). The sign
 1. Read the raw body (64 KB limit) before any JSON parsing.
 2. Parse `X-Signature`. Reject a timestamp more than 300 s from server time.
 3. Compare HMAC-SHA256 of `"<t>.<raw body>"` using `hmac.Equal`. Failures return 401.
-4. In one transaction, insert `payment_events` with `ON CONFLICT DO NOTHING`. A known event id returns 200 `{"duplicate":true}` and changes nothing. A known event id whose payload or amount differs — compare `payload_hash` — returns 409.
-5. Check the order exists and `amount` equals `total` as decimals, then set `payment_status = 'SUCCEEDED'`. A mismatch rolls back.
+4. In one transaction, decide the event id first: a known `provider_event_id` with the identical `payload_hash` returns 200 `{"duplicate":true}` and changes nothing, and one with a different payload returns 409 — whatever the new payload's amount says. Then lock the order, check it exists and `amount` equals `total` as decimals, insert `payment_events` with `ON CONFLICT DO NOTHING` (the row has an FK to `orders`, so recording follows the lookup; the conflict arm still catches a concurrent twin), and set `payment_status = 'SUCCEEDED'`. A mismatch or an unknown order rolls back — nothing is recorded, so the same event id may retry with the corrected amount.
+5. Payment for a cancelled order is recorded and sets `payment_status = 'REFUND_REQUIRED'`.
 
-Payment does not move the order to ACCEPTED. The restaurant does that, and gets `payment_required` until the order is paid. Payment for a cancelled order is recorded as `REFUND_REQUIRED`.
+Payment does not move the order to ACCEPTED. The restaurant does that, and gets `payment_required` until the order is paid.
 
 ## 10. AI support
 

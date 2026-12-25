@@ -320,8 +320,20 @@ paths:
     post:
       security: []
       summary: Receive a signed payment webhook
-      description: PENDING (Step 3) — currently answers 501 not_implemented;
-        the signature scheme below is the target.
+      description: >
+        The mock provider's payment.succeeded event, authenticated by
+        its HMAC: the raw body is read before parsing, the X-Signature
+        timestamp must sit within 300 s of server time, and v1 must be
+        the hex HMAC-SHA256 of "<t>.<raw body>" with the deployment's
+        WEBHOOK_SECRET, compared in constant time. A known event id
+        replayed with the identical payload answers {"duplicate":true}
+        and changes nothing; the same id with a different payload
+        answers 409. A new event id whose amount does not equal the
+        order total answers 422 and records nothing, so the same id
+        may retry with the corrected amount. Payment for a cancelled
+        order is recorded and flips payment_status to REFUND_REQUIRED.
+        Payment never moves an order to ACCEPTED; the restaurant does,
+        and gets payment_required until the order is paid.
       parameters:
         - in: header
           name: X-Signature
@@ -335,18 +347,29 @@ paths:
               type: object
               required: [id, type, data]
               properties:
-                id: { type: string }
+                id: { type: string, format: uuid }
                 type: { const: payment.succeeded }
                 data:
                   type: object
                   required: [order_id, amount]
                   properties:
                     order_id: { type: string, format: uuid }
-                    amount: { type: number }
+                    amount: { type: number, description: Plain decimal with at most two fractional digits; must equal the order total }
       responses:
-        '200': { description: Webhook accepted or already processed }
-        '400': { description: Invalid signature or body }
-        '501': { $ref: '#/components/responses/NotImplemented' }
+        '200':
+          description: >
+            Payment applied — {"order_id","payment_status"} with
+            SUCCEEDED, or REFUND_REQUIRED on a cancelled order — or
+            {"duplicate":true} for an identical replay.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing, stale or invalid signature
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404': { description: The webhook names an unknown order }
+        '409': { description: This event id was already used with a different payload }
+        '422': { description: The amount does not equal the order total }
   /api/support/ask:
     post:
       summary: Ask an order support question grounded in live order data
