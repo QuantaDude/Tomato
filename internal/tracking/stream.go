@@ -276,6 +276,13 @@ func (st *Stream) applyPing(payload []byte) []Event {
 			"order_id", st.order.ID, "error", err)
 		return nil
 	}
+	// the re-read may render a position from the geo store while the
+	// same ping's pub/sub copy is still in flight; a stationary rider's
+	// next ping is newer and still renders
+	if st.lastLocation != nil && ping.Ts <= st.lastLocation.Ts &&
+		!moved(st.lastLocation, &ping) {
+		return nil
+	}
 	return st.locationEvent(ping)
 }
 

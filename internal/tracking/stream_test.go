@@ -321,6 +321,34 @@ func topLevelKeys(t *testing.T, data []byte) map[string]any {
 	return top
 }
 
+// TestStreamSkipsAPingTheClientAlreadySaw pins the overlap dedup: a
+// ping the re-read already rendered must not render twice, while a
+// stationary rider's next ping is newer and still renders.
+func TestStreamSkipsAPingTheClientAlreadySaw(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true)
+
+	seen := riders.PingEvent{Lat: 28.60, Lng: 77.20, Ts: 10}
+	stream.lastLocation = &seen
+
+	pushPing(t, stream, seen)
+	if events := stream.Drain(context.Background()); len(events) != 0 {
+		t.Fatalf("an already-seen ping rendered %v, want nothing", events)
+	}
+
+	pushPing(t, stream, riders.PingEvent{Lat: 28.60, Lng: 77.20, Ts: 15})
+	if events := stream.Drain(context.Background()); len(events) != 1 ||
+		events[0].Name != eventNameLocation {
+		t.Fatalf("the stationary rider's newer ping rendered %v, want one location", events)
+	}
+
+	pushPing(t, stream, riders.PingEvent{Lat: 28.61, Lng: 77.20, Ts: 15})
+	if events := stream.Drain(context.Background()); len(events) != 1 ||
+		events[0].Name != eventNameLocation {
+		t.Fatalf("the same-second moved ping rendered %v, want one location", events)
+	}
+}
+
 func TestStreamClosesOnTerminalStatus(t *testing.T) {
 	svc := newTestService(t)
 	stream := newTestStream(t, svc, uuid.New(), true)
