@@ -18,6 +18,7 @@ import (
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/payments"
+	"github.com/quantadude/tomato/internal/support"
 	"github.com/quantadude/tomato/internal/tracking"
 )
 
@@ -39,6 +40,9 @@ type Dependencies struct {
 	// WebhookSecret verifies the payment provider's HMAC; with it and a
 	// DB the payments service is built, without them the route is 500.
 	WebhookSecret []byte
+	// Support answers /api/support/ask and lists /api/admin/delays;
+	// nil builds the template-only service over the DB (section 10).
+	Support *support.Service
 	// Enqueue sends the dispatch task after a READY commit; nil skips
 	// the fast path, which tests without a worker use.
 	Enqueue dispatch.Enqueuer
@@ -51,6 +55,7 @@ type Server struct {
 	orderService      *orders.Service
 	dispatch          *dispatch.Service
 	tracking          *tracking.Service
+	support           *support.Service
 	enqueue           dispatch.Enqueuer
 	payments          *payments.Service
 	log               *slog.Logger
@@ -72,12 +77,25 @@ func NewServer(deps Dependencies) *Server {
 	if trackingService == nil && deps.DB != nil && deps.Redis != nil {
 		trackingService = tracking.NewService(deps.DB, deps.Redis, nil)
 	}
+	supportService := deps.Support
+	if supportService == nil && deps.DB != nil {
+		// the ETA prices legs even without Redis: an absent rider
+		// position falls back to the default pickup time (section 8)
+		etaTracking := trackingService
+		if etaTracking == nil {
+			etaTracking = tracking.NewService(deps.DB, deps.Redis, nil)
+		}
+		// template-only until a model is wired in: no API key, still boots
+		supportService = support.NewService(deps.DB, deps.Redis,
+			support.Settings{ETA: etaTracking.ETA})
+	}
 	server := &Server{
 		deps:         deps,
 		authService:  auth.NewService(deps.DB, deps.JWTSecret, deps.Defaults),
 		orderService: orders.NewService(deps.DB),
 		dispatch:     dispatchService,
 		tracking:     trackingService,
+		support:      supportService,
 		enqueue:      deps.Enqueue,
 		payments:     payments.NewService(deps.DB, deps.WebhookSecret),
 		log:          deps.Logger,
@@ -118,7 +136,9 @@ func NewServer(deps Dependencies) *Server {
 			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
 				Post("/riders/{id}/offers/{offerId}/accept", server.acceptRiderOffer)
 
-			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.notImplemented("answer support question"))
+			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.supportAsk)
+
+			g.With(auth.RoleGuard(auth.RoleAdmin)).Get("/admin/delays", server.adminDelays)
 		})
 
 		// The SSE stream sits outside the shared group with its own chain:

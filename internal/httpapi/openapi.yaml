@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Tomato API
-  version: 0.4.0
+  version: 0.5.0
   description: Order dispatch and live rider tracking backend. Implementation is in progress.
 servers:
   - url: https://roop-dev.space
@@ -382,7 +382,17 @@ paths:
   /api/support/ask:
     post:
       summary: Ask an order support question grounded in live order data
-      description: PENDING (Step 7) — currently answers 501 not_implemented.
+      description: |
+        Customer-only. The question is at most 500 characters; an omitted
+        `order_id` targets the newest active order, else the newest order.
+        A named order that is missing answers 404 and another customer's
+        answers 403, exactly like GET /api/orders/{id}. The response's
+        `status`, `eta` and `delay_reason` are the server's own reads,
+        never the model's: `source` says which produced the `answer`. The
+        model path is bounded by one 8-second deadline and at most four
+        tool rounds; every failure, contradiction or timeout falls back to
+        the template and still answers 200. With no LLM_API_KEY the
+        template always answers.
       requestBody:
         required: true
         content:
@@ -392,13 +402,39 @@ paths:
               required: [question]
               properties:
                 order_id: { type: string, format: uuid }
-                question: { type: string }
+                question:
+                  type: string
+                  maxLength: 500
+                  minLength: 1
       responses:
-        '200': { description: Grounded answer }
+        '200':
+          description: >
+            The grounded answer. A customer with no order gets the
+            template's "no orders" sentence and null order fields.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SupportAnswer' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '501': { $ref: '#/components/responses/NotImplemented' }
+        '404': { description: The named order does not exist }
+  /api/admin/delays:
+    get:
+      summary: The currently late orders with their deterministic delay reasons
+      description: >
+        Admin-only ops listing: undelivered orders past their promised
+        time, most overdue first, bounded to 100 rows (`truncated` says
+        whether the bound cut rows off). The reasons come from the
+        deterministic classifier (ARCHITECTURE section 10), never from a
+        model.
+      responses:
+        '200':
+          description: The late-order listing
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DelayListing' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/eval/actors:
     post:
       security: []
@@ -669,5 +705,75 @@ components:
       minimum: 0
       description: The same remaining time as whole minutes rounded up —
         ceil(eta_seconds / 60) — so a displayed minute never overpromises.
+    SupportAnswer:
+      type: object
+      description: >
+        POST /api/support/ask's body. The server fills every field
+        except `answer`; order_id, status, eta and delay_reason are null
+        when the customer has no order.
+      required: [answer, source]
+      properties:
+        answer:
+          type: string
+          description: The customer-facing answer, from the model or the template.
+        order_id: { type: string, format: uuid, nullable: true }
+        status:
+          type: string
+          nullable: true
+          enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+          description: The order's real database status.
+        eta:
+          type: string
+          format: date-time
+          nullable: true
+          description: The current estimated delivery time, the same
+            calculation the tracking stream reports; null when the order
+            can no longer be delivered.
+        delay_reason:
+          type: string
+          nullable: true
+          enum: [PAYMENT_PENDING, RESTAURANT_SLOW_TO_ACCEPT, KITCHEN_DELAY,
+            NO_RIDER_AVAILABLE, RIDER_OFFLINE, TRAVEL_DELAY, NOT_LATE, UNKNOWN]
+          description: The deterministic classifier's reason; NOT_LATE for
+            on-time and terminal orders.
+        source:
+          type: string
+          enum: [model, template]
+          description: Which produced the answer text.
+    DelayListing:
+      type: object
+      required: [delays, count, truncated]
+      properties:
+        delays:
+          type: array
+          maxItems: 100
+          description: Most overdue first, bounded to 100 rows.
+          items:
+            type: object
+            required: [order_id, customer_id, status, promised_at, minutes_late, reason]
+            properties:
+              order_id: { type: string, format: uuid }
+              customer_id: { type: string, format: uuid }
+              status:
+                type: string
+                enum: [PLACED, ACCEPTED, READY, PICKED_UP]
+                description: The order's current state; terminal orders are
+                  never late, so only live statuses appear.
+              promised_at: { type: string, format: date-time }
+              minutes_late:
+                type: integer
+                minimum: 0
+                description: How far past promised_at the order is, in minutes.
+              reason:
+                type: string
+                enum: [PAYMENT_PENDING, RESTAURANT_SLOW_TO_ACCEPT, KITCHEN_DELAY,
+                  NO_RIDER_AVAILABLE, RIDER_OFFLINE, TRAVEL_DELAY, UNKNOWN]
+        count:
+          type: integer
+          minimum: 0
+          description: How many rows this response carries.
+        truncated:
+          type: boolean
+          description: True when more late orders exist past the bound.
 
 
