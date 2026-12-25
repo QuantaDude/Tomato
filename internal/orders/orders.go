@@ -159,6 +159,25 @@ func AllowedRoles(from, to Status) ([]auth.Role, error) {
 	return rule.roles, nil
 }
 
+// StatusRank orders the statuses along the state machine: every legal
+// transition strictly increases it, so a rank that does not advance is
+// a stale view (DELIVERED and CANCELLED tie: neither follows the other).
+func StatusRank(s Status) int {
+	switch s {
+	case StatusPlaced:
+		return 1
+	case StatusAccepted:
+		return 2
+	case StatusReady:
+		return 3
+	case StatusPickedUp:
+		return 4
+	case StatusDelivered, StatusCancelled:
+		return 5
+	}
+	return 0
+}
+
 // AllStatuses is used by tests to walk the full transition matrix.
 func AllStatuses() []Status {
 	return []Status{StatusPlaced, StatusAccepted, StatusReady,

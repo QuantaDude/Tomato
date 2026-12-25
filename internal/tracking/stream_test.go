@@ -79,6 +79,45 @@ func pushPing(t *testing.T, stream *Stream, ping riders.PingEvent) {
 		channel: riderChannel(*stream.order.AssignedRiderID), payload: payload})
 }
 
+// TestStreamNeverRendersAStatusOlderThanTheLast pins the monotonic
+// filter (DECISIONS 62): a late older publish must never regress the
+// client's view, and unknown status names never render.
+func TestStreamNeverRendersAStatusOlderThanTheLast(t *testing.T) {
+	svc := newTestService(t)
+	stream := newTestStream(t, svc, uuid.New(), true) // READY, lastStatus READY
+
+	// the queue holds the newer status first, then a late older copy
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "PICKED_UP"})
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "ACCEPTED"})
+	events := stream.Drain(context.Background())
+	if len(events) != 1 || events[0].Name != eventNameStatus {
+		t.Fatalf("the out-of-order pair produced %v, want only PICKED_UP", events)
+	}
+	var payload StatusEvent
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatalf("decode status event: %v", err)
+	}
+	if payload.Status != "PICKED_UP" {
+		t.Fatalf("status event = %s, want PICKED_UP", payload.Status)
+	}
+
+	// an unknown name renders nothing, whatever order it arrives in
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "SHIPPED"})
+	if events := stream.Drain(context.Background()); len(events) != 0 {
+		t.Fatalf("an unknown status produced %v, want nothing", events)
+	}
+
+	// a genuinely later status still renders, and still ends the stream
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "DELIVERED"})
+	events = stream.Drain(context.Background())
+	if len(events) != 1 || events[0].Name != eventNameStatus {
+		t.Fatalf("DELIVERED produced %v, want one status event", events)
+	}
+	if !events[0].Terminal() || !stream.done {
+		t.Fatal("the stream did not end on the DELIVERED status")
+	}
+}
+
 func TestStreamDeduplicatesStatuses(t *testing.T) {
 	svc := newTestService(t)
 	rider := uuid.New()

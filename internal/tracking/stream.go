@@ -228,14 +228,15 @@ func (st *Stream) applyOrderMessage(ctx context.Context, payload []byte) []Event
 	return nil
 }
 
-// applyStatus updates the view and renders a status event, skipping the
-// statuses the client already saw (the snapshot may have raced a
-// published event).
+// applyStatus updates the view and renders a status event, skipping
+// repeats, older-than-rendered statuses and unknown names, so the
+// wire stays monotonic (DECISIONS 62).
 func (st *Stream) applyStatus(status string) []Event {
-	if status == "" || orders.Status(status) == st.lastStatus {
+	next := orders.Status(status)
+	if orders.StatusRank(next) <= orders.StatusRank(st.lastStatus) {
 		return nil
 	}
-	st.lastStatus = orders.Status(status)
+	st.lastStatus = next
 	st.order.Status = orders.Status(status)
 	event, err := render(eventNameStatus, st.order.Status, StatusEvent{
 		Type:      eventNameStatus,
