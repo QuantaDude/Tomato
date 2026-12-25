@@ -122,6 +122,14 @@ func (s *Server) trackOrder(w http.ResponseWriter, r *http.Request) {
 			// promptly instead of waiting out the stream
 			return
 		case <-ticker.C:
+			// the queue is the truth and the re-read fills gaps, so the
+			// tick drains first: a diff rendered ahead of queued events
+			// would skip them and jump the client to the final state
+			for _, event := range stream.Drain(r.Context()) {
+				if endStreamEvent(w, flusher, event) {
+					return
+				}
+			}
 			// the periodic re-read is the safety net for lost pub/sub;
 			// a failed read logs (unless the client is already gone)
 			// and retries on the next tick
