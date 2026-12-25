@@ -106,6 +106,8 @@ func TestQueueEvictsPastTheCap(t *testing.T) {
 	}
 }
 
+// TestHubFansOutToEverySubscriber pins the fan-out: both queues on one
+// channel see the same publish.
 func TestHubFansOutToEverySubscriber(t *testing.T) {
 	client := openTestRedis(t)
 	ctx := context.Background()
@@ -134,6 +136,50 @@ func TestHubFansOutToEverySubscriber(t *testing.T) {
 		if len(msgs) != 1 || string(msgs[0].payload) != "hello" {
 			t.Fatalf("subscriber got %v, want one hello", msgs)
 		}
+	}
+}
+
+// TestSubscribeReturnsOnlyAfterTheServerConfirmed pins the fix for the
+// subscribe/publish race: pub/sub never replays, so the publish that
+// follows the return must arrive, and no gate may be left pending.
+func TestSubscribeReturnsOnlyAfterTheServerConfirmed(t *testing.T) {
+	client := openTestRedis(t)
+	ctx := context.Background()
+	hub := newHub(client, nil)
+	channel := "order:" + t.Name()
+
+	sub, err := hub.Subscribe(ctx, channel)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	hub.mu.Lock()
+	pending := len(hub.pending)
+	hub.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d channels still await their confirmation after Subscribe returned", pending)
+	}
+
+	if err := client.Publish(ctx, channel, []byte("first")).Err(); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	waitReady(t, sub, time.Now().Add(3*time.Second))
+	if msgs := sub.take(); len(msgs) != 1 || string(msgs[0].payload) != "first" {
+		t.Fatalf("subscriber got %v, want the first message", msgs)
+	}
+
+	// Add, which follows the assigned rider mid-stream, waits the same way
+	rider := "rider:" + t.Name()
+	if err := sub.Add(ctx, rider); err != nil {
+		t.Fatalf("add channel: %v", err)
+	}
+	if err := client.Publish(ctx, rider, []byte("ping")).Err(); err != nil {
+		t.Fatalf("publish ping: %v", err)
+	}
+	waitReady(t, sub, time.Now().Add(3*time.Second))
+	if msgs := sub.take(); len(msgs) != 1 || msgs[0].channel != rider {
+		t.Fatalf("subscriber got %v, want the ping", msgs)
 	}
 }
 

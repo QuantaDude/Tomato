@@ -80,9 +80,10 @@ type Hub struct {
 	log   *slog.Logger
 	redis *goredis.Client
 
-	mu   sync.Mutex
-	subs map[string]map[*streamQueue]struct{}
-	ps   *goredis.PubSub
+	mu      sync.Mutex
+	subs    map[string]map[*streamQueue]struct{}
+	pending map[string]chan struct{}
+	ps      *goredis.PubSub
 }
 
 func newHub(redisClient *goredis.Client, logger *slog.Logger) *Hub {
@@ -90,9 +91,10 @@ func newHub(redisClient *goredis.Client, logger *slog.Logger) *Hub {
 		logger = slog.Default()
 	}
 	return &Hub{
-		log:   logger,
-		redis: redisClient,
-		subs:  map[string]map[*streamQueue]struct{}{},
+		log:     logger,
+		redis:   redisClient,
+		subs:    map[string]map[*streamQueue]struct{}{},
+		pending: map[string]chan struct{}{},
 	}
 }
 
@@ -106,9 +108,6 @@ type Subscriber struct {
 
 // Subscribe registers a new stream on the given channels.
 func (h *Hub) Subscribe(ctx context.Context, channels ...string) (*Subscriber, error) {
-	if h.redis == nil {
-		return nil, fmt.Errorf("hub subscribe: no Redis client")
-	}
 	sub := &Subscriber{hub: h, queue: newStreamQueue(), channels: map[string]bool{}}
 	for _, channel := range channels {
 		if err := h.subscribe(ctx, sub.queue, channel); err != nil {
@@ -146,17 +145,25 @@ func (s *Subscriber) Ready() <-chan struct{} { return s.queue.notify }
 // take drains the queue for the stream's single consumer.
 func (s *Subscriber) take() []message { return s.queue.take() }
 
-// subscribe registers q for channel, opening the shared connection and
-// its reader goroutine on the first interest in that channel.
+// subscribe registers q for channel, opening the shared connection on
+// the first interest, and returns only once the server confirms the
+// subscription: pub/sub never replays a message the SUBSCRIBE missed.
 func (h *Hub) subscribe(ctx context.Context, q *streamQueue, channel string) error {
+	if h.redis == nil {
+		return fmt.Errorf("hub subscribe: no Redis client")
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.ps == nil {
 		h.ps = h.redis.Subscribe(ctx)
 		go h.read(h.ps)
 	}
 	if len(h.subs[channel]) == 0 {
+		if _, waiting := h.pending[channel]; !waiting {
+			h.pending[channel] = make(chan struct{})
+		}
 		if err := h.ps.Subscribe(ctx, channel); err != nil {
+			delete(h.pending, channel)
+			h.mu.Unlock()
 			return fmt.Errorf("subscribe to %s: %w", channel, err)
 		}
 	}
@@ -166,7 +173,17 @@ func (h *Hub) subscribe(ctx context.Context, q *streamQueue, channel string) err
 		h.subs[channel] = set
 	}
 	set[q] = struct{}{}
-	return nil
+	confirmed, waiting := h.pending[channel]
+	h.mu.Unlock()
+	if !waiting {
+		return nil
+	}
+	select {
+	case <-confirmed:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // unsubscribe drops one queue from a channel and tears the shared
@@ -183,6 +200,12 @@ func (h *Hub) unsubscribe(q *streamQueue, channel string) {
 		return
 	}
 	delete(h.subs, channel)
+	// a confirmation still in flight is released too, so a subscriber
+	// waiting on it returns instead of blocking on a dying channel
+	if confirmed, waiting := h.pending[channel]; waiting {
+		delete(h.pending, channel)
+		close(confirmed)
+	}
 	if h.ps == nil {
 		return
 	}
@@ -200,18 +223,42 @@ func (h *Hub) unsubscribe(q *streamQueue, channel string) {
 	}
 }
 
-// read routes the shared connection's messages to the registered queues;
-// it ends when the connection closes.
+// read routes the shared connection's messages to the registered queues
+// and unlocks the waiters the server's subscribe replies confirm; it ends
+// when the connection closes.
 func (h *Hub) read(ps *goredis.PubSub) {
-	for msg := range ps.Channel(goredis.WithChannelSize(100)) {
-		h.mu.Lock()
-		queues := make([]*streamQueue, 0, len(h.subs[msg.Channel]))
-		for q := range h.subs[msg.Channel] {
-			queues = append(queues, q)
+	for item := range ps.ChannelWithSubscriptions(goredis.WithChannelSize(100)) {
+		switch msg := item.(type) {
+		case *goredis.Subscription:
+			if msg.Kind == "subscribe" {
+				h.confirm(msg.Channel)
+			}
+		case *goredis.Message:
+			h.route(msg)
 		}
-		h.mu.Unlock()
-		for _, q := range queues {
-			q.push(message{channel: msg.Channel, payload: []byte(msg.Payload)})
-		}
+	}
+}
+
+// confirm releases everyone waiting on the channel's subscription.
+func (h *Hub) confirm(channel string) {
+	h.mu.Lock()
+	if confirmed, waiting := h.pending[channel]; waiting {
+		delete(h.pending, channel)
+		close(confirmed)
+	}
+	h.mu.Unlock()
+}
+
+// route copies one pub/sub message to every queue registered on the
+// channel, without holding the lock while pushing.
+func (h *Hub) route(msg *goredis.Message) {
+	h.mu.Lock()
+	queues := make([]*streamQueue, 0, len(h.subs[msg.Channel]))
+	for q := range h.subs[msg.Channel] {
+		queues = append(queues, q)
+	}
+	h.mu.Unlock()
+	for _, q := range queues {
+		q.push(message{channel: msg.Channel, payload: []byte(msg.Payload)})
 	}
 }

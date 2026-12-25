@@ -283,7 +283,7 @@ sequenceDiagram
 ```
 
 - Events are `snapshot`, `status`, `assigned` and `location`, with a heartbeat every 15 s.
-- Subscribe **before** reading the snapshot, so no change falls in the gap.
+- Subscribe **before** reading the snapshot, so no change falls in the gap. The hub's `Subscribe` also waits for the server's subscription confirmation before returning: a written SUBSCRIBE is only processed when Redis reaches it, and pub/sub does not replay, so a publish the server handled first would be lost forever.
 - Pub/sub does not replay. A reconnecting client gets a fresh snapshot, and the gateway also re-reads each open order every 15 s.
 - Each client has a buffered channel. Old locations may be dropped, but status changes are never dropped.
 - Disable the server write timeout and chi's `Timeout` and compression middleware on this route.
