@@ -361,6 +361,15 @@ func releaseSlot(ctx context.Context, tx pgx.Tx, order *Order, to Status) error 
 		UPDATE riders SET reserved_orders = reserved_orders - 1
 		 WHERE id IN (SELECT rider_id FROM cancelled) AND reserved_orders > 0`,
 		order.ID)
+	if err != nil {
+		return err
+	}
+	// an accept that won the race keeps its responded_at: only the live
+	// status dies with the order, so ACCEPTED always implies an active
+	// slot and a repeat accept answers 410 (DECISIONS 39)
+	_, err = tx.Exec(ctx, `
+		UPDATE offers SET status = 'CANCELLED'
+		 WHERE order_id = $1 AND status = 'ACCEPTED'`, order.ID)
 	return err
 }
 

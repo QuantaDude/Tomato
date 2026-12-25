@@ -249,6 +249,8 @@ With the defaults (`IGNORE_COOLDOWN_BASE=2m`, `IGNORE_COOLDOWN_MAX=10m`) a rider
 
 On delivery or cancellation of an accepted order, free the slot and start the idle clock only if that was the rider's last live slot (in `UPDATE`, the right-hand side sees the old row, so this is correct):
 
+A cancellation also closes the order's accepted offer in the same transaction (status only, keeping `responded_at`), so no live `ACCEPTED` offer ever outlives its order and a repeat accept answers 410 like any other offer the cancellation closed (decision 39). Delivery keeps the accepted offer as the completed job's record.
+
 ```sql
 UPDATE riders SET active_orders = active_orders - 1,
        idle_since = CASE WHEN active_orders - 1 + reserved_orders = 0

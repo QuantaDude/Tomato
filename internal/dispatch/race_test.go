@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -259,6 +260,40 @@ func TestAcceptRacingExpiryAndCancelLeavesCountersCorrect(t *testing.T) {
 	}
 	if state.Active == 0 && status == "ACCEPTED" {
 		t.Fatalf("accepted offer without an active slot")
+	}
+}
+
+// TestCancellingAnAcceptedOfferClosesIt is the interleaving the mixed
+// race loses to the scheduler: the accept commits, the cancellation
+// second, and the accepted offer must not outlive the order.
+func TestCancellingAnAcceptedOfferClosesIt(t *testing.T) {
+	env := newTestEnv(t, 1)
+	rider := env.riders[0]
+	order := env.readyOrder(t, "cancel-accepted-"+uuid.NewString())
+	env.pingRider(t, rider, 100)
+	if err := env.service.DispatchReady(context.Background(), order.ID.String()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	offer := env.offersForOrder(t, order.ID)[0]
+	if _, err := env.service.Accept(context.Background(), offer.ID, rider.ID); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	admin := env.adminActor(t)
+
+	env.transition(t, order.ID, admin, auth.RoleAdmin, orders.StatusCancelled)
+
+	offers := env.offersForOrder(t, order.ID)
+	if offers[0].Status != "CANCELLED" {
+		t.Fatalf("offer status = %s, want CANCELLED with the order", offers[0].Status)
+	}
+	state := env.riderState(t, rider.ID)
+	if state.Active != 0 || state.Reserved != 0 {
+		t.Fatalf("after cancel active = %d reserved = %d, want 0/0", state.Active, state.Reserved)
+	}
+	// the repeat accept answers 410 like any offer the cancellation
+	// closed: gone is one code (DECISIONS 39)
+	if _, err := env.service.Accept(context.Background(), offer.ID, rider.ID); !errors.Is(err, ErrOfferExpired) {
+		t.Fatalf("repeat accept after cancel = %v, want ErrOfferExpired", err)
 	}
 }
 
