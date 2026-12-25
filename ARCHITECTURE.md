@@ -260,7 +260,7 @@ UPDATE riders SET active_orders = active_orders - 1,
 
 **Lock order is always order, then offer, then rider.** Keeping one order everywhere avoids deadlocks between accept, expire and cancel. Batched operations lock orders by ascending id first.
 
-If an assigned rider goes offline, the order stays assigned and is flagged `RIDER_OFFLINE` for ops. Automatic reassignment is deliberately left out.
+If an assigned rider goes offline, the order stays assigned; the delay classifier (section 10) reports `RIDER_OFFLINE` for ops, derived from the rider's freshness — no flag is stored on the order. Automatic reassignment is deliberately left out.
 
 ## 8. Live tracking and ETA
 
