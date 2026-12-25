@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/quantadude/tomato/internal/support"
 )
 
 // Long enough to satisfy the length check, and not the published value.
@@ -16,7 +18,8 @@ func setMinimalEnv(t *testing.T, appEnv string) {
 	for _, key := range []string{"APP_ENV", "JWT_SECRET", "ADMIN_PASSWORD",
 		"ADMIN_EMAIL", "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR",
 		"WEBHOOK_SECRET", "DEFAULT_LAT", "DEFAULT_LNG", "REDIS_DB",
-		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "RUN_WORKER", "LOG_LEVEL"} {
+		"DEFAULT_RIDER_CAPACITY", "EVAL_ENABLED", "RUN_WORKER", "LOG_LEVEL",
+		"LLM_API_KEY", "LLM_MODEL"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("APP_ENV", appEnv)
@@ -101,6 +104,36 @@ func TestLoadParsesRunWorker(t *testing.T) {
 
 // The dispatch knobs must parse, default sanely and reject nonsense:
 // they decide offer windows and the ignore cooldown (section 7).
+func TestLoadParsesLLMSettings(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+
+	// no key at all: template answers only, and the app still boots
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load without an LLM key: %v", err)
+	}
+	if cfg.LLMAPIKey != "" || cfg.LLMModel != support.DefaultModel {
+		t.Fatalf("defaults = key %q model %q, want empty and %q",
+			cfg.LLMAPIKey, cfg.LLMModel, support.DefaultModel)
+	}
+
+	t.Setenv("LLM_API_KEY", "an-ops-key")
+	t.Setenv("LLM_MODEL", "gemini-3.8-flash")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load with an LLM key: %v", err)
+	}
+	if cfg.LLMAPIKey != "an-ops-key" || cfg.LLMModel != "gemini-3.8-flash" {
+		t.Fatalf("loaded = key %q model %q", cfg.LLMAPIKey, cfg.LLMModel)
+	}
+
+	t.Setenv("LLM_MODEL", "not a model id")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load should refuse a model id with whitespace or slashes")
+	}
+}
+
 func TestLoadParsesDispatchSettings(t *testing.T) {
 	setMinimalEnv(t, "development")
 	t.Setenv("JWT_SECRET", realSecret)

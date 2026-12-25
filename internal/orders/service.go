@@ -112,12 +112,12 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `
-			INSERT INTO orders (customer_id, restaurant_id, idempotency_key,
-			                    request_hash, items, total,
-			                    delivery_lat, delivery_lng, promised_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + $9::interval)
-			ON CONFLICT (customer_id, idempotency_key) DO NOTHING
-			RETURNING id`,
+                        INSERT INTO orders (customer_id, restaurant_id, idempotency_key,
+                                            request_hash, items, total,
+                                            delivery_lat, delivery_lng, promised_at)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + $9::interval)
+                        ON CONFLICT (customer_id, idempotency_key) DO NOTHING
+                        RETURNING id`,
 			in.CustomerID, in.RestaurantID, key, digest,
 			in.Items, formatCents(total), drop.Lat, drop.Lng,
 			fmt.Sprintf("%d seconds", int64(promise/time.Second))).Scan(&id)
@@ -148,7 +148,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (order
 		}
 		_, err = tx.Exec(ctx,
 			`INSERT INTO order_events (order_id, event_type, actor_id, payload)
-			 VALUES ($1, 'created', $2, $3::jsonb)`,
+                         VALUES ($1, 'created', $2, $3::jsonb)`,
 			id, in.CustomerID, fmt.Sprintf(`{"idempotency_key":%q}`, key))
 		return err
 	})
@@ -183,15 +183,39 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (Order, error) {
 	return order, err
 }
 
+// Newest returns the customer's newest order — the support target when
+// the request names none (section 10): the newest active one, else the
+// newest of any status. found is false when the customer has no order.
+func (s *Service) Newest(ctx context.Context, customer uuid.UUID, activeOnly bool) (Order, bool, error) {
+	if s.db == nil {
+		return Order{}, false, ErrNotFound
+	}
+	query := orderQuery + ` WHERE customer_id = $1`
+	if activeOnly {
+		// active = undelivered and uncalled; a finished order is not
+		// the order the customer is asking about
+		query += ` AND status NOT IN ('DELIVERED','CANCELLED')`
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT 1`
+	order, err := scanOrder(s.db.QueryRow(ctx, query, customer))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Order{}, false, nil
+	}
+	if err != nil {
+		return Order{}, false, err
+	}
+	return order, true, nil
+}
+
 const orderQuery = `
-	SELECT id, customer_id, restaurant_id, assigned_rider_id, status,
-	       payment_status, items, total, delivery_lat, delivery_lng,
-	       promised_at, ready_at, created_at, updated_at
-	  FROM orders`
+        SELECT id, customer_id, restaurant_id, assigned_rider_id, status,
+               payment_status, items, total, delivery_lat, delivery_lng,
+               promised_at, ready_at, created_at, updated_at
+          FROM orders`
 
 func orderByKey(ctx context.Context, tx pgx.Tx, customer uuid.UUID, key string) (Order, error) {
 	return scanOrder(tx.QueryRow(ctx, orderQuery+`
-		WHERE customer_id = $1 AND idempotency_key = $2`, customer, key))
+                WHERE customer_id = $1 AND idempotency_key = $2`, customer, key))
 }
 
 func scanOrder(row pgx.Row) (Order, error) {
@@ -303,13 +327,13 @@ func (s *Service) Transition(ctx context.Context, in TransitionInput) (order Ord
 // order being cancelled flips to REFUND_REQUIRED in the same statement.
 func updateStatus(ctx context.Context, tx pgx.Tx, order *Order, from, to Status) error {
 	err := tx.QueryRow(ctx, `
-		UPDATE orders SET status = $1, updated_at = now(),
-		                  ready_at = CASE WHEN $1 = 'READY' THEN now() ELSE ready_at END,
-		                  payment_status = CASE
-		                      WHEN $1 = 'CANCELLED' AND payment_status = 'SUCCEEDED'
-		                      THEN 'REFUND_REQUIRED' ELSE payment_status END
-		 WHERE id = $2 AND status = $3
-		 RETURNING updated_at, ready_at, payment_status`,
+                UPDATE orders SET status = $1, updated_at = now(),
+                                  ready_at = CASE WHEN $1 = 'READY' THEN now() ELSE ready_at END,
+                                  payment_status = CASE
+                                      WHEN $1 = 'CANCELLED' AND payment_status = 'SUCCEEDED'
+                                      THEN 'REFUND_REQUIRED' ELSE payment_status END
+                 WHERE id = $2 AND status = $3
+                 RETURNING updated_at, ready_at, payment_status`,
 		string(to), order.ID, string(from)).
 		Scan(&order.UpdatedAt, &order.ReadyAt, &order.PaymentStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -324,8 +348,8 @@ func updateStatus(ctx context.Context, tx pgx.Tx, order *Order, from, to Status)
 
 func recordEvent(ctx context.Context, tx pgx.Tx, orderID, actor uuid.UUID, from, to Status) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO order_events (order_id, event_type, actor_id, payload)
-		VALUES ($1, 'status_changed', $2, $3::jsonb)`,
+                INSERT INTO order_events (order_id, event_type, actor_id, payload)
+                VALUES ($1, 'status_changed', $2, $3::jsonb)`,
 		orderID, actor, fmt.Sprintf(`{"from":%q,"to":%q}`, from, to))
 	return err
 }
@@ -341,10 +365,10 @@ func releaseSlot(ctx context.Context, tx pgx.Tx, order *Order, to Status) error 
 		// idle_since moves only when the last live slot is freed; the
 		// right-hand side sees the old row, so the check is exact
 		if _, err := tx.Exec(ctx, `
-			UPDATE riders SET active_orders = active_orders - 1,
-			       idle_since = CASE WHEN active_orders - 1 + reserved_orders = 0
-			                         THEN now() ELSE idle_since END
-			 WHERE id = $1 AND active_orders > 0`, *order.AssignedRiderID); err != nil {
+                        UPDATE riders SET active_orders = active_orders - 1,
+                               idle_since = CASE WHEN active_orders - 1 + reserved_orders = 0
+                                                 THEN now() ELSE idle_since END
+                         WHERE id = $1 AND active_orders > 0`, *order.AssignedRiderID); err != nil {
 			return err
 		}
 	}
@@ -354,12 +378,12 @@ func releaseSlot(ctx context.Context, tx pgx.Tx, order *Order, to Status) error 
 	// the pending offer dies with the order, releasing its reservation;
 	// the later expiry job finds no pending row and adds no penalty
 	_, err := tx.Exec(ctx, `
-		WITH cancelled AS (
-		  UPDATE offers SET status = 'CANCELLED', responded_at = now()
-		   WHERE order_id = $1 AND status = 'PENDING'
-		   RETURNING rider_id)
-		UPDATE riders SET reserved_orders = reserved_orders - 1
-		 WHERE id IN (SELECT rider_id FROM cancelled) AND reserved_orders > 0`,
+                WITH cancelled AS (
+                  UPDATE offers SET status = 'CANCELLED', responded_at = now()
+                   WHERE order_id = $1 AND status = 'PENDING'
+                   RETURNING rider_id)
+                UPDATE riders SET reserved_orders = reserved_orders - 1
+                 WHERE id IN (SELECT rider_id FROM cancelled) AND reserved_orders > 0`,
 		order.ID)
 	if err != nil {
 		return err
@@ -368,8 +392,8 @@ func releaseSlot(ctx context.Context, tx pgx.Tx, order *Order, to Status) error 
 	// status dies with the order, so ACCEPTED always implies an active
 	// slot and a repeat accept answers 410 (DECISIONS 39)
 	_, err = tx.Exec(ctx, `
-		UPDATE offers SET status = 'CANCELLED'
-		 WHERE order_id = $1 AND status = 'ACCEPTED'`, order.ID)
+                UPDATE offers SET status = 'CANCELLED'
+                 WHERE order_id = $1 AND status = 'ACCEPTED'`, order.ID)
 	return err
 }
 

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/quantadude/tomato/internal/support"
 )
 
 type Config struct {
@@ -30,6 +32,8 @@ type Config struct {
 	EvalEnabled          bool
 	RunWorker            bool
 	LogLevel             string
+	LLMAPIKey            string
+	LLMModel             string
 }
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
@@ -124,6 +128,14 @@ func Load() (Config, error) {
 	cfg.DispatchMaxWait, err = parseDurationEnv("DISPATCH_MAX_WAIT", time.Hour)
 	if err != nil {
 		return Config{}, err
+	}
+
+	// no key means template answers only; the app still boots (section 10)
+	cfg.LLMAPIKey = os.Getenv("LLM_API_KEY")
+	cfg.LLMModel = value("LLM_MODEL", support.DefaultModel)
+	// the model id travels to the provider, so keep it a plain word
+	if strings.ContainsAny(cfg.LLMModel, " \t\n\r/") {
+		return Config{}, errors.New("LLM_MODEL must be a model id without whitespace or slashes")
 	}
 
 	if len(cfg.JWTSecret) < 32 {

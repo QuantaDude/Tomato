@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,23 @@ func (s *Service) pickup(ctx context.Context, restaurantID uuid.UUID) (orders.Dr
 	return pickup, nil
 }
 
+// ETA prices one order exactly as the stream's snapshot would: the
+// same pickup, position and carried-stops reads feed the same eta().
+// Support's get_eta calls it, so estimates agree with the stream.
+func (s *Service) ETA(ctx context.Context, order orders.Order) (time.Time, bool) {
+	pickup, err := s.pickup(ctx, order.RestaurantID)
+	if err != nil {
+		return time.Time{}, false
+	}
+	// a failed stops read degrades to the direct leg, the stream's shape
+	stops, err := s.batchedStops(ctx, order)
+	if err != nil {
+		stops = nil
+	}
+	pos := s.position(ctx, order.AssignedRiderID)
+	return eta(order, pickup, pos, stops, time.Now())
+}
+
 // batchedStops returns the earlier stops of a picked-up order (in
 // serving order, DECISIONS 61): the rider's other undelivered picked-up
 // orders picked up earlier. The order's own row ends the prefix.
@@ -124,12 +142,12 @@ func (s *Service) batchedStops(ctx context.Context, order orders.Order) ([]order
 		return nil, ErrNotConfigured
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT o.id, o.delivery_lat, o.delivery_lng
-		  FROM orders o
-		  JOIN order_events e ON e.order_id = o.id
-		   AND e.event_type = 'status_changed' AND e.payload->>'to' = 'PICKED_UP'
-		 WHERE o.assigned_rider_id = $1 AND o.status = 'PICKED_UP'
-		 ORDER BY e.created_at, o.id`, *order.AssignedRiderID)
+                SELECT o.id, o.delivery_lat, o.delivery_lng
+                  FROM orders o
+                  JOIN order_events e ON e.order_id = o.id
+                   AND e.event_type = 'status_changed' AND e.payload->>'to' = 'PICKED_UP'
+                 WHERE o.assigned_rider_id = $1 AND o.status = 'PICKED_UP'
+                 ORDER BY e.created_at, o.id`, *order.AssignedRiderID)
 	if err != nil {
 		return nil, fmt.Errorf("load the rider's carried orders: %w", err)
 	}
