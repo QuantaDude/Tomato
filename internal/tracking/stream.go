@@ -250,7 +250,9 @@ func (st *Stream) applyAssignment(ctx context.Context, riderID string) []Event {
 		st.svc.log.Error("follow the assigned rider", "rider_id", id, "error", err)
 	}
 	st.pos = st.svc.position(ctx, &id)
-	st.lastLocation = st.pos
+	// the assigned event carries no position, so this one is not seen
+	// yet: the next re-read must still render it (the snapshot's rider
+	// object, in contrast, the client has seen)
 	event, err := render(eventNameAssigned, "", AssignedEvent{
 		Type:      eventNameAssigned,
 		eventCore: st.envelope(string(st.order.Status)),

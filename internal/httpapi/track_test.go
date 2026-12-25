@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -804,6 +805,64 @@ func TestAccessTokenFromQueryIsLiftedAndStripped(t *testing.T) {
 	}
 	if strings.Contains(seenURL, "access_token") {
 		t.Fatalf("the token stayed in the URL: %q", seenURL)
+	}
+}
+
+// TestStreamRefreshRendersTheAssignedRiderPosition pins the safety
+// net's location half: the one ping predates the rider-channel
+// subscription, so only the re-read can say where the rider is.
+func TestStreamRefreshRendersTheAssignedRiderPosition(t *testing.T) {
+	env := newStreamEnv(t)
+	order := env.readyOrder(t)
+	env.pingRiderAt(t, 400)
+
+	stream := env.openStream(t,
+		"/api/orders/"+order.ID.String()+"/track", env.customer.Token)
+	stream.nextEvent(t, "snapshot", "the snapshot")
+
+	offerID := env.offerRider(t, order.ID)
+	env.acceptOffer(t, order.ID, offerID)
+	stream.nextEvent(t, "assigned", "the assigned event")
+
+	// no further ping: the position must arrive through the re-read.
+	// One overall deadline, because the per-item wait resets on every
+	// heartbeat and the 25 ms tick would stretch it forever.
+	deadline := time.Now().Add(streamBudget)
+	var raw json.RawMessage
+	for raw == nil {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("no location event arrived within %s", streamBudget)
+		}
+		item := stream.next(t, "the assigned rider's position", remaining)
+		if item.heartbeat {
+			continue
+		}
+		if item.name != "location" {
+			t.Fatalf("expected the location, got event %s: %s",
+				item.name, string(item.data))
+		}
+		raw = item.data
+	}
+	var location struct {
+		Rider struct {
+			RiderID string  `json:"rider_id"`
+			Lat     float64 `json:"lat"`
+			Lng     float64 `json:"lng"`
+		} `json:"rider"`
+	}
+	if err := json.Unmarshal(raw, &location); err != nil {
+		t.Fatalf("decode location event: %v (%s)", err, string(raw))
+	}
+	if location.Rider.RiderID != env.rider.ID.String() {
+		t.Fatalf("location rider = %s, want the assigned rider",
+			location.Rider.RiderID)
+	}
+	// the ping stood 400 m east of the restaurant, past geohash jitter
+	wantLng := 77.20 + 400.0/100000
+	if math.Abs(location.Rider.Lng-wantLng) > 1e-4 || math.Abs(location.Rider.Lat-28.61) > 1e-4 {
+		t.Fatalf("location = %v/%v, want the pinged 28.61/%v",
+			location.Rider.Lat, location.Rider.Lng, wantLng)
 	}
 }
 
