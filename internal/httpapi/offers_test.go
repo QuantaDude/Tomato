@@ -141,6 +141,60 @@ func (e *offerEnv) call(t *testing.T, method, path, token string) *httptest.Resp
 	return doJSON(t, e.server, method, path, token, "")
 }
 
+// TestAcceptFallbackEchoesTheAssignmentNotAStatus pins the degraded
+// accept answer: it reports the assignment, never a status — an
+// assigned order is still READY (section 5), not ACCEPTED.
+func TestAcceptFallbackEchoesTheAssignmentNotAStatus(t *testing.T) {
+	env := newOfferEnv(t)
+	orderID, offerID := env.offerReadyOrder(t, "accept-fallback-"+uuid.NewString())
+
+	// break only the echo: the dispatch service keeps the pool it was
+	// built with, so the accept itself still commits
+	brokenPool, err := postgres.Open(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatalf("open the broken pool: %v", err)
+	}
+	brokenPool.Close()
+	env.server.orderService = orders.NewService(brokenPool)
+
+	recorder := env.call(t, http.MethodPost,
+		"/api/riders/"+env.rider.ID.String()+"/offers/"+offerID.String()+"/accept",
+		env.rider.Token)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("accept with a failed echo: status %d (%s)",
+			recorder.Code, recorder.Body.String())
+	}
+	var fallback struct {
+		OrderID       string `json:"order_id"`
+		AssignedRider string `json:"assigned_rider_id"`
+		Status        string `json:"status"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &fallback); err != nil {
+		t.Fatalf("decode the fallback body: %v", err)
+	}
+	if fallback.OrderID != orderID.String() || fallback.AssignedRider != env.rider.ID.String() {
+		t.Fatalf("fallback = %+v, want the order and the assigned rider", fallback)
+	}
+	if fallback.Status != "" {
+		t.Fatalf("the fallback guesses status %q; the order is still READY", fallback.Status)
+	}
+
+	// the accept itself committed through the dispatch service's pool
+	var assigned *uuid.UUID
+	var offerStatus string
+	err = env.pool.QueryRow(context.Background(),
+		`SELECT o.assigned_rider_id, f.status FROM orders o
+		  JOIN offers f ON f.id = $1 WHERE o.id = $2`, offerID, orderID).
+		Scan(&assigned, &offerStatus)
+	if err != nil {
+		t.Fatalf("load the accepted state: %v", err)
+	}
+	if assigned == nil || *assigned != env.rider.ID || offerStatus != "ACCEPTED" {
+		t.Fatalf("accepted state = rider %v offer %s, want the rider and ACCEPTED",
+			assigned, offerStatus)
+	}
+}
+
 func TestOfferRoutesOverHTTP(t *testing.T) {
 	env := newOfferEnv(t)
 	riderPath := "/api/riders/" + env.rider.ID.String()

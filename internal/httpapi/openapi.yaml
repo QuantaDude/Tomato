@@ -303,7 +303,10 @@ paths:
       summary: Accept a dispatch offer
       description: >
         Assigns the order to the accepting rider inside the 30-second
-        window. Repeating a successful accept answers 200 again.
+        window. Repeating a successful accept answers 200 again. The
+        200 body is the assigned order; if the post-accept reload of
+        the order fails, the answer degrades to the assignment only
+        ({"order_id","assigned_rider_id"}) and never guesses a status.
       parameters:
         - $ref: '#/components/parameters/RiderID'
         - name: offerId

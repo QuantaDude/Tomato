@@ -78,9 +78,10 @@ func (s *Server) acceptRiderOffer(w http.ResponseWriter, r *http.Request) {
 		s.publishOrderAssigned(r.Context(), orderID, riderID)
 		order, err := s.orderService.Get(r.Context(), orderID)
 		if err != nil {
-			// the assignment itself succeeded; only the echo failed
+			// the assignment succeeded; only the echo failed. The status
+			// is not knowable here, so echo the assignment, not a guess
 			writeJSON(w, http.StatusOK, map[string]any{
-				"order_id": orderID.String(), "status": "ACCEPTED",
+				"order_id": orderID.String(), "assigned_rider_id": riderID.String(),
 			})
 			return
 		}
