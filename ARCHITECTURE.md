@@ -106,7 +106,7 @@ One error format everywhere:
 {"error":{"code":"invalid_transition","message":"PLACED cannot move to READY","details":{"request_id":"..."}}}
 ```
 
-`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8).
+`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8). A CORS middleware in the same shared stack answers browser cross-origin requests for the exact origins in `CORS_ALLOWED_ORIGINS` (default the two roop-dev.space hosts): preflights end at the middleware with `204` and the allow headers, and an allowed origin is echoed exactly on every response, `Vary: Origin` included, so a front-end on either host can call the API.
 
 | Status | Codes |
 |---|---|
@@ -396,4 +396,5 @@ Docker Compose for local use; in production, the two app containers (api and wor
 | `IDLE_BAND_M`, `IDLE_CAP` | `0` (off), `10m` |
 | `LLM_API_KEY`, `LLM_MODEL` | optional; no key = template answers only; model default `gemini-3.5-flash-lite` |
 | `APP_TIMEZONE` | `Asia/Kolkata` — the zone support quotes times in; tzdata is embedded |
+| `CORS_ALLOWED_ORIGINS` | `https://roop-dev.space,https://app.roop-dev.space` — browser origins the API answers cross-origin (DECISIONS 77) |
 

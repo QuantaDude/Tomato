@@ -2,6 +2,18 @@
 
 Order dispatch and live rider tracking backend made in Golang, with a React front-end which is planned.
 
+## Live
+
+- API: <https://roop-dev.space> and <https://app.roop-dev.space> — both
+  hostnames front the same deployment; liveness at `/healthz`, readiness at
+  `/readyz`.
+- API docs: <https://roop-dev.space/docs> (Swagger UI), raw spec at
+  <https://roop-dev.space/openapi.yaml>.
+- Cross-origin: the API answers browser requests from both origins —
+  preflights get `204` with the allow headers and an allowed origin is
+  echoed exactly — so a front-end served from either host can call the
+  other (`CORS_ALLOWED_ORIGINS`).
+
 ## Status
 
 Steps 1 to 7 of `docs/MILESTONES.md` are done: auth (register, login, JWT

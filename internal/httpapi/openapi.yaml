@@ -1,11 +1,18 @@
 openapi: 3.1.0
 info:
   title: Tomato API
-  version: 0.5.0
-  description: Order dispatch and live rider tracking backend. Implementation is in progress.
+  version: 0.6.0
+  description: >-
+    Order dispatch and live rider tracking backend. Implementation is in
+    progress. Cross-origin browser requests are answered for the origins
+    in CORS_ALLOWED_ORIGINS (default https://roop-dev.space and
+    https://app.roop-dev.space): preflights get 204 with the allow
+    headers, and an allowed origin is echoed exactly.
 servers:
   - url: https://roop-dev.space
     description: Production
+  - url: https://app.roop-dev.space
+    description: Production (the app subdomain host)
   - url: http://localhost:8080
     description: Local development
 security:
