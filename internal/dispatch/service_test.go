@@ -604,9 +604,9 @@ func TestMaxWaitSkipsStaleReadyOrders(t *testing.T) {
 
 	stale := env.readyOrder(t, "maxwait-stale-"+uuid.NewString())
 	fresh := env.readyOrder(t, "maxwait-fresh-"+uuid.NewString())
-	// 11 minutes old: past the 10-minute cutoff of DefaultSettings
+	// 90 minutes old: past the one-hour cutoff of DefaultSettings
 	if _, err := env.pool.Exec(context.Background(),
-		`UPDATE orders SET ready_at = now() - interval '11 minutes' WHERE id = $1`,
+		`UPDATE orders SET ready_at = now() - interval '90 minutes' WHERE id = $1`,
 		stale.ID); err != nil {
 		t.Fatalf("backdate the stale order: %v", err)
 	}

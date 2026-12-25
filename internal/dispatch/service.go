@@ -46,7 +46,7 @@ func DefaultSettings() Settings {
 		OfferTTL:     30 * time.Second,
 		CooldownBase: 30 * time.Second,
 		CooldownMax:  10 * time.Minute,
-		MaxWait:      10 * time.Minute,
+		MaxWait:      time.Hour,
 	}
 }
 

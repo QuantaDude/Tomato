@@ -121,7 +121,7 @@ func Load() (Config, error) {
 	if cfg.IgnoreCooldownMax < cfg.IgnoreCooldownBase {
 		return Config{}, errors.New("IGNORE_COOLDOWN_MAX must not be below IGNORE_COOLDOWN_BASE")
 	}
-	cfg.DispatchMaxWait, err = parseDurationEnv("DISPATCH_MAX_WAIT", 10*time.Minute)
+	cfg.DispatchMaxWait, err = parseDurationEnv("DISPATCH_MAX_WAIT", time.Hour)
 	if err != nil {
 		return Config{}, err
 	}

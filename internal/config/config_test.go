@@ -127,7 +127,7 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 		t.Fatalf("DispatchMaxWait = %v, want 3m", cfg.DispatchMaxWait)
 	}
 
-	// defaults: one 5 km ring, 30 s offers, 30s..10m cooldown, 10m max wait
+	// defaults: one 5 km ring, 30 s offers, 30s..10m cooldown, 1h max wait
 	for _, key := range []string{"OFFER_TTL", "DISPATCH_RINGS_KM", "IGNORE_COOLDOWN_BASE", "IGNORE_COOLDOWN_MAX", "DISPATCH_MAX_WAIT"} {
 		t.Setenv(key, "")
 	}
@@ -141,8 +141,8 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	if cfg.IgnoreCooldownBase != 30*time.Second || cfg.IgnoreCooldownMax != 10*time.Minute {
 		t.Fatalf("cooldown defaults = %v/%v, want 30s/10m", cfg.IgnoreCooldownBase, cfg.IgnoreCooldownMax)
 	}
-	if cfg.DispatchMaxWait != 10*time.Minute {
-		t.Fatalf("DispatchMaxWait default = %v, want 10m", cfg.DispatchMaxWait)
+	if cfg.DispatchMaxWait != time.Hour {
+		t.Fatalf("DispatchMaxWait default = %v, want 1h", cfg.DispatchMaxWait)
 	}
 
 	// nonsense is refused at boot, not silently half-configured

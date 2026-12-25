@@ -73,7 +73,7 @@ smaller deployment; `cmd/worker` and the compose `worker` service stay
 available when you would rather run two.
 
 Dispatch waits have a hard age limit: a READY order older than
-`DISPATCH_MAX_WAIT` (default `10m`) is no longer dispatched or offered, so
+`DISPATCH_MAX_WAIT` (default `1h`) is no longer dispatched or offered, so
 one stale order cannot crowd out a fresh one from the front of the waiting
 queue. The order itself is untouched — it stays READY for an operator,
 because cancellation is an explicit act — and the variable is documented
