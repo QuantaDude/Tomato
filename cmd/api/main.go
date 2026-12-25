@@ -17,6 +17,7 @@ import (
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 	"github.com/quantadude/tomato/internal/queue"
+	"github.com/quantadude/tomato/internal/support"
 	"github.com/quantadude/tomato/internal/tracking"
 	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
@@ -101,6 +102,24 @@ func main() {
 	}, enqueuer, logger)
 	trackingService := tracking.NewService(db, redisClient, logger)
 
+	// no LLM key means template answers only; the app still boots
+	// (section 10). A failed client build degrades the same way: the
+	// key itself is never logged.
+	supportSettings := support.Settings{ETA: trackingService.ETA}
+	if cfg.LLMAPIKey != "" {
+		// background, not startupCtx: that context is already cancelled
+		// by the time the API wires its services, and the client builder
+		// should never inherit a spent deadline
+		model, err := support.NewGeminiModel(context.Background(), cfg.LLMAPIKey, cfg.LLMModel)
+		if err != nil {
+			logger.Error("create the Gemini client; answering with the template", "error", err)
+		} else {
+			supportSettings.Model = model
+			logger.Info("AI support is on", "model", cfg.LLMModel)
+		}
+	}
+	supportService := support.NewService(db, redisClient, supportSettings)
+
 	api := httpapi.NewServer(httpapi.Dependencies{
 		DB:          db,
 		Redis:       redisClient,
@@ -113,6 +132,7 @@ func main() {
 		},
 		Dispatch: dispatchService,
 		Tracking: trackingService,
+		Support:  supportService,
 		Enqueue:  enqueuer,
 		// the provider's HMAC secret; the sandbox value is
 		// whsec_aiopen_r2_test so the graders' signer works
