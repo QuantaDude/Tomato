@@ -880,7 +880,8 @@ func TestTrackConcurrentStreams(t *testing.T) {
 			"/api/orders/"+order.ID.String()+"/track", env.customer.Token)
 	}
 
-	// every reader collects its events on its own goroutine
+	// every reader collects its events on its own goroutine and names
+	// each one for the milestone barriers below
 	type outcome struct {
 		names    []string
 		etas     int
@@ -888,6 +889,7 @@ func TestTrackConcurrentStreams(t *testing.T) {
 		closed   bool
 	}
 	outcomes := make(chan outcome, watchers)
+	observed := make(chan string, 8*watchers)
 	var wg sync.WaitGroup
 	for _, reader := range readers {
 		wg.Add(1)
@@ -909,6 +911,7 @@ func TestTrackConcurrentStreams(t *testing.T) {
 						if bytes.Contains(item.data, []byte(`"eta"`)) {
 							out.etas++
 						}
+						observed <- item.name
 					}
 				case <-deadline:
 					break collect
@@ -918,13 +921,39 @@ func TestTrackConcurrentStreams(t *testing.T) {
 		}(reader)
 	}
 
-	// drive the order through assignment, movement and delivery
+	// the barrier: each milestone waits until every reader observed it,
+	// so one action's pub/sub drains before the next begins and the
+	// re-read cannot summarise undelivered events
+	waitAllSaw := func(name string) {
+		t.Helper()
+		deadline := time.NewTimer(streamBudget)
+		defer deadline.Stop()
+		for seen := 0; seen < watchers; {
+			select {
+			case got := <-observed:
+				if got == name {
+					seen++
+				}
+			case <-deadline.C:
+				t.Fatalf("only %d of %d streams saw a %s event within %s",
+					seen, watchers, name, streamBudget)
+			}
+		}
+	}
+
+	// drive the order through assignment, movement and delivery, one
+	// observed milestone at a time
 	offerID := env.offerRider(t, order.ID)
 	env.acceptOffer(t, order.ID, offerID)
+	waitAllSaw("assigned")
 	env.pingRiderAt(t, 800)
+	waitAllSaw("location")
 	env.pingRiderAt(t, 300)
+	waitAllSaw("location")
 	env.moveOrderTo(t, order.ID, "PICKED_UP")
+	waitAllSaw("status")
 	env.moveOrderTo(t, order.ID, "DELIVERED")
+	waitAllSaw("status")
 
 	wg.Wait()
 	close(outcomes)
@@ -933,8 +962,8 @@ func TestTrackConcurrentStreams(t *testing.T) {
 			t.Fatalf("a stream never closed; events seen: %v (last data: %s)",
 				out.names, string(out.lastData))
 		}
-		// the coalescing queue may fold the two pings into one location
-		// for a stream that drained late, so the count is a floor
+		// the coalescing queue and the re-read's overlap with in-flight
+		// pub/sub may add a location, so the count is a floor
 		if len(out.names) < 5 {
 			t.Fatalf("a stream saw only %v, want snapshot, assigned, a location and two statuses",
 				out.names)
