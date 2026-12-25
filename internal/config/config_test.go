@@ -104,6 +104,7 @@ func TestLoadParsesRunWorker(t *testing.T) {
 
 // The dispatch knobs must parse, default sanely and reject nonsense:
 // they decide offer windows and the ignore cooldown (section 7).
+
 // The display zone for support times: an IANA name, defaulted to the
 // deployment's own clock, with tzdata embedded (DECISIONS 75).
 func TestLoadParsesTimezone(t *testing.T) {

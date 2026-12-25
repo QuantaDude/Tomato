@@ -33,14 +33,24 @@ var statusClaims = []struct {
 // (DECISIONS 74): "7:30 pm" reads 12-hour, a bare "19:30" reads 24.
 var clockPattern = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\.?))?\b`)
 
-// answerContradicts reports whether the model's answer disagrees with
-// the server's own reads: a status the order is not in, or a clock time
-// that is neither the ETA nor the promised time. Times are judged in
-// the display zone (DECISIONS 75).
+// groundingFinding is one rejected answer's evidence: which check
+// failed, what the answer stated, and the server's own value. The log
+// carries it; the question and the API key never ride along.
+type groundingFinding struct {
+	Check  string
+	Stated string
+	Real   string
+}
+
+// answerContradicts reports the first way the answer disagrees with the
+// server's own reads: a status the order is not in, or a clock time that
+// is neither the ETA nor the promised time, judged in the display zone.
 func answerContradicts(answer string, order *orders.Order, eta *time.Time,
-	loc *time.Location) bool {
-	return wrongStatusClaimed(answer, order.Status) ||
-		wrongTimeStated(answer, order, eta, loc)
+	loc *time.Location) *groundingFinding {
+	if finding := wrongStatusClaimed(answer, order.Status); finding != nil {
+		return finding
+	}
+	return wrongTimeStated(answer, order, eta, loc)
 }
 
 // guardWords is how many words before a status word the cue scan walks.
@@ -77,7 +87,7 @@ var claimChain = map[string]bool{
 // wrongStatusClaimed scans the answer for status claims that disagree
 // with the real status. A mention guarded as future or negated is not
 // a claim (DECISIONS 73).
-func wrongStatusClaimed(answer string, real orders.Status) bool {
+func wrongStatusClaimed(answer string, real orders.Status) *groundingFinding {
 	lower := strings.ToLower(answer)
 	for _, claim := range statusClaims {
 		for _, at := range claim.pattern.FindAllStringIndex(lower, -1) {
@@ -85,11 +95,15 @@ func wrongStatusClaimed(answer string, real orders.Status) bool {
 				continue
 			}
 			if claim.status != real {
-				return true
+				return &groundingFinding{
+					Check:  "status_claim",
+					Stated: string(claim.status),
+					Real:   string(real),
+				}
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // guardedStatusWord reports whether the words right before a status-word
@@ -138,22 +152,25 @@ func clitic(word string) (string, bool) {
 // anchors the server knows: the ETA and the promised time. With no ETA
 // the promised time is the only anchor.
 func wrongTimeStated(answer string, order *orders.Order, eta *time.Time,
-	loc *time.Location) bool {
+	loc *time.Location) *groundingFinding {
 	if loc == nil {
 		loc = time.UTC
 	}
 	lower := strings.ToLower(answer)
 	matches := clockPattern.FindAllStringSubmatch(lower, -1)
 	if len(matches) == 0 {
-		return false
+		return nil
 	}
 	var anchors []int
+	var real []string
 	if eta != nil {
 		at := eta.In(loc)
 		anchors = append(anchors, minutesOfDay(at.Hour(), at.Minute()))
+		real = append(real, at.Format("15:04"))
 	}
 	promised := order.PromisedAt.In(loc)
 	anchors = append(anchors, minutesOfDay(promised.Hour(), promised.Minute()))
+	real = append(real, promised.Format("15:04"))
 	for _, match := range matches {
 		hour, _ := strconv.Atoi(match[1])
 		minute, _ := strconv.Atoi(match[2])
@@ -169,10 +186,14 @@ func wrongTimeStated(answer string, order *orders.Order, eta *time.Time,
 			}
 		}
 		if !agrees {
-			return true
+			return &groundingFinding{
+				Check:  "time_mismatch",
+				Stated: strings.TrimSpace(match[0]),
+				Real:   strings.Join(real, " or "),
+			}
 		}
 	}
-	return false
+	return nil
 }
 
 // clockMinutes reads one clock mention: an am/pm marker makes it

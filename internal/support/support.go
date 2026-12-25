@@ -219,8 +219,8 @@ func (s *Service) resolveOrder(ctx context.Context, in AskInput) (*orders.Order,
 }
 
 // modelAnswer runs the tool loop and returns the model's answer only
-// when it proves grounded: a tool was called, the budget held, and the
-// text agrees with the real status and ETA (grounding.go).
+// when it proves grounded (grounding.go); every rejection logs which
+// check failed, never the question or the key (DECISIONS 76).
 func (s *Service) modelAnswer(ctx context.Context, question string,
 	order *orders.Order, eta *time.Time) (string, bool) {
 	history := []interactions.Step{userStep(question)}
@@ -230,10 +230,18 @@ func (s *Service) modelAnswer(ctx context.Context, question string,
 			OrderID: order.ID.String(), Timezone: s.loc.String(), Steps: history,
 		})
 		if err != nil {
-			s.log.Warn("the model round failed; the template answers", "error", err)
+			s.log.Warn("the model round failed; the template answers",
+				"check", "model_call", "error", err)
 			return "", false
 		}
-		if interaction == nil || len(interaction.Errors) > 0 {
+		if interaction == nil {
+			s.log.Warn("the model's answer was rejected; the template answers",
+				"check", "empty_interaction")
+			return "", false
+		}
+		if len(interaction.Errors) > 0 {
+			s.log.Warn("the interaction reported errors; the template answers",
+				"check", "interaction_errors", "count", len(interaction.Errors))
 			return "", false
 		}
 		calls := extractCalls(interaction)
@@ -242,24 +250,45 @@ func (s *Service) modelAnswer(ctx context.Context, question string,
 			if interaction.OutputText != nil {
 				text = strings.TrimSpace(*interaction.OutputText)
 			}
-			// nothing said, too long, or no tool ever called: ungrounded
-			if text == "" || !anyTool || len([]rune(text)) > MaxAnswerRunes {
-				return "", false
-			}
-			if answerContradicts(text, order, eta, s.loc) {
-				s.log.Warn("the model's answer contradicted the order; the template answers")
+			if finding, ok := s.checkAnswer(text, anyTool, order, eta); !ok {
+				attrs := []any{"check", finding.Check}
+				if finding.Stated != "" {
+					attrs = append(attrs, "stated", finding.Stated, "real", finding.Real)
+				}
+				s.log.Warn("the model's answer was rejected; the template answers", attrs...)
 				return "", false
 			}
 			return text, true
 		}
 		if round >= MaxToolRounds {
 			// the budget for tool rounds is spent: stop looping
+			s.log.Warn("the model's answer was rejected; the template answers",
+				"check", "tool_round_budget", "rounds", MaxToolRounds)
 			return "", false
 		}
 		anyTool = true
 		history = append(history, modelSteps(interaction)...)
 		history = append(history, s.runTools(ctx, order.CustomerID, calls)...)
 	}
+}
+
+// checkAnswer is the final gate (section 10): a usable answer is said,
+// follows at least one tool call, fits the rune cap, and agrees with
+// the server's own reads. The finding names which check rejected it.
+func (s *Service) checkAnswer(text string, anyTool bool,
+	order *orders.Order, eta *time.Time) (*groundingFinding, bool) {
+	switch {
+	case text == "":
+		return &groundingFinding{Check: "empty_answer"}, false
+	case !anyTool:
+		return &groundingFinding{Check: "no_tool_called"}, false
+	case len([]rune(text)) > MaxAnswerRunes:
+		return &groundingFinding{Check: "answer_too_long"}, false
+	}
+	if finding := answerContradicts(text, order, eta, s.loc); finding != nil {
+		return finding, false
+	}
+	return nil, true
 }
 
 // userStep wraps the question as the input step; the system instruction

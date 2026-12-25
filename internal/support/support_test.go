@@ -1,10 +1,12 @@
 package support
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -630,9 +632,8 @@ func mustLoadZone(t *testing.T, name string) *time.Location {
 }
 
 // The display zone (DECISIONS 75): the model reads +05:30 timestamps,
-// its IST answer agrees with the anchors, the round carries the zone
-// name, the template quotes the IST clock, and the API fields stay the
-// server's own instants.
+// its IST answer agrees with the anchors, and the template quotes the
+// IST clock while the API fields stay the server's own instants.
 func TestAskTimesInTheDisplayZone(t *testing.T) {
 	kolkata := mustLoadZone(t, "Asia/Kolkata")
 	env := newSupportEnv(t)
@@ -691,6 +692,79 @@ func TestAskTimesInTheDisplayZone(t *testing.T) {
 	wantClock := etaAt.In(kolkata).Format("15:04")
 	if !strings.Contains(fallback.Answer, wantClock) {
 		t.Errorf("template answer %q should quote the %s clock", fallback.Answer, wantClock)
+	}
+}
+
+// Every rejection path logs which check failed, without the question
+// or the key (DECISIONS 76): the JSON records name the check, and the
+// question never rides along.
+func TestAskLogsWhichCheckRejectedTheAnswer(t *testing.T) {
+	cases := []struct {
+		name  string
+		model func(t *testing.T, order orders.Order) *fakeModel
+		check string
+		more  string
+	}{
+		{"a false status claim", func(t *testing.T, order orders.Order) *fakeModel {
+			return &fakeModel{rounds: []*interactions.Interaction{
+				interaction(t, "i1", callStep("c1", "get_order",
+					fmt.Sprintf(`{"order_id":%q}`, order.ID))),
+				interaction(t, "i2", outputStep("Good news: it was delivered a minute ago.")),
+			}}
+		}, "status_claim", `"stated":"DELIVERED"`},
+		{"a mismatched clock time", func(t *testing.T, order orders.Order) *fakeModel {
+			invented := time.Now().Add(3 * time.Hour).UTC().Format("15:04")
+			return &fakeModel{rounds: []*interactions.Interaction{
+				interaction(t, "i1", callStep("c1", "get_eta",
+					fmt.Sprintf(`{"order_id":%q}`, order.ID))),
+				interaction(t, "i2", outputStep("It will arrive at "+invented+".")),
+			}}
+		}, "time_mismatch", ""},
+		{"no tool called", func(t *testing.T, order orders.Order) *fakeModel {
+			return &fakeModel{rounds: []*interactions.Interaction{
+				interaction(t, "i1", outputStep("Your food is on its way.")),
+			}}
+		}, "no_tool_called", ""},
+		{"nothing said", func(t *testing.T, order orders.Order) *fakeModel {
+			return &fakeModel{rounds: []*interactions.Interaction{
+				interaction(t, "i1", callStep("c1", "get_order",
+					fmt.Sprintf(`{"order_id":%q}`, order.ID))),
+				interaction(t, "i2"),
+			}}
+		}, "empty_answer", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, order := plantedAccepted(t, nil)
+			var buf bytes.Buffer
+			env.service = NewService(env.pool, env.redis, Settings{
+				ETA: env.service.eta, Model: tc.model(t, order),
+				Logger: slog.New(slog.NewJSONHandler(&buf, nil)),
+			})
+			question := "where is my order and why the delay?"
+			result, err := env.service.Ask(context.Background(), AskInput{
+				Question: question, CustomerID: env.customer.ID,
+			})
+			if err != nil {
+				t.Fatalf("Ask: %v", err)
+			}
+			if result.Source != SourceTemplate {
+				t.Fatalf("source = %s, want template (answer %q)", result.Source, result.Answer)
+			}
+			logged := buf.String()
+			if !strings.Contains(logged, fmt.Sprintf(`"check":%q`, tc.check)) {
+				t.Errorf("log %q should name the %s check", logged, tc.check)
+			}
+			if tc.more != "" && !strings.Contains(logged, tc.more) {
+				t.Errorf("log %q should carry %s", logged, tc.more)
+			}
+			if strings.Contains(logged, question) {
+				t.Errorf("log %q leaked the question", logged)
+			}
+			if strings.Contains(logged, "api_key") || strings.Contains(logged, "LLM_API_KEY") {
+				t.Errorf("log %q mentions the key", logged)
+			}
+		})
 	}
 }
 
