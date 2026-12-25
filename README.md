@@ -21,6 +21,14 @@ Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
 manual suite (`test/manual/`). Steps 6 to 8 build payments, support and
 the simulator on top.
 
+A note on the stream's `?access_token=`: it exists for browser
+`EventSource`, which cannot set headers. Treat it as a browser-only
+fallback — hosting platforms often sit between clients and the API, and
+their proxies, load balancers and access logs commonly record the full
+URL, query string included. Non-browser clients (curl, SDKs, server-side
+consumers) should always send the `Authorization: Bearer` header, which
+never lands in a URL.
+
 ## Stack
 
 - Go 1.26+ (the Docker build uses Go 1.27)
