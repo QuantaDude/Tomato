@@ -22,12 +22,22 @@ var ErrMoney = errors.New("invalid money value")
 // to validate and normalize before the service sees the body.
 func ParsePrice(raw string) (int64, error) { return parseCents(raw) }
 
+// ParseTotal converts an order-total literal into cents, bounded by
+// NUMERIC(12,2) itself (maxCents), not the per-item price cap: a payable
+// total can legally sit far above the item maximum.
+func ParseTotal(raw string) (int64, error) { return parseCentsBounded(raw, maxCents) }
+
 // FormatCents renders cents as the canonical two-decimal string.
 func FormatCents(cents int64) string { return formatCents(cents) }
 
 // parseCents converts a decimal string like "250.00" into cents. It accepts
-// only plain non-negative decimals with at most two fractional digits.
-func parseCents(raw string) (int64, error) {
+// only plain non-negative decimals with at most two fractional digits,
+// within the per-item maximum.
+func parseCents(raw string) (int64, error) { return parseCentsBounded(raw, maxPriceCents) }
+
+// parseCentsBounded is parseCents with the caller's ceiling: item prices
+// stop at maxPriceCents, order totals at maxCents.
+func parseCentsBounded(raw string, limit int64) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, fmt.Errorf("%w: empty", ErrMoney)
@@ -54,8 +64,8 @@ func parseCents(raw string) (int64, error) {
 	cents := int64(0)
 	for _, ch := range whole {
 		digit := int64(ch - '0')
-		if cents > (maxPriceCents-digit)/10 {
-			return 0, fmt.Errorf("%w: %q exceeds the per-item maximum", ErrMoney, raw)
+		if cents > (limit-digit)/10 {
+			return 0, fmt.Errorf("%w: %q exceeds the allowed maximum", ErrMoney, raw)
 		}
 		cents = cents*10 + digit
 	}
@@ -65,8 +75,8 @@ func parseCents(raw string) (int64, error) {
 	} else if len(frac) == 2 {
 		cents += int64(frac[0]-'0')*10 + int64(frac[1]-'0')
 	}
-	if cents > maxPriceCents {
-		return 0, fmt.Errorf("%w: %q exceeds the per-item maximum", ErrMoney, raw)
+	if cents > limit {
+		return 0, fmt.Errorf("%w: %q exceeds the allowed maximum", ErrMoney, raw)
 	}
 	return cents, nil
 }

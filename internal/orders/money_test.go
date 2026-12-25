@@ -123,6 +123,32 @@ func TestParseCentsBoundaries(t *testing.T) {
 	}
 }
 
+// TestParseTotalBoundaries pins the webhook-side bound: an order total
+// is limited by NUMERIC(12,2) itself, not by the per-item price cap.
+func TestParseTotalBoundaries(t *testing.T) {
+	t.Parallel()
+	// a legal total can sit far above the per-item maximum
+	got, err := ParseTotal("19999999.98")
+	if err != nil || got != 1999999998 {
+		t.Fatalf(`ParseTotal("19999999.98") = %d, %v; want 1999999998`, got, err)
+	}
+	// the exact NUMERIC(12,2) maximum, and the first cent past it
+	max, err := ParseTotal("9999999999.99")
+	if err != nil || max != maxCents {
+		t.Fatalf(`ParseTotal("9999999999.99") = %d, %v; want %d`, max, err, maxCents)
+	}
+	if _, err := ParseTotal("10000000000.00"); err == nil {
+		t.Fatal("a total above NUMERIC(12,2) was accepted")
+	}
+	// the grammar stays the money grammar: two fractional digits at most
+	if _, err := ParseTotal("1.234"); err == nil {
+		t.Fatal("three fractional digits were accepted")
+	}
+	if _, err := ParseTotal(strings.Repeat("9", 100)); err == nil {
+		t.Fatal("a 100-digit literal was accepted")
+	}
+}
+
 func TestTotalCentsBoundaries(t *testing.T) {
 	t.Parallel()
 	// 10 x (qty 100 x $9,999,999.99) = $9,999,999,990.00, and one final
