@@ -182,17 +182,20 @@ paths:
         The SSE stream of one order (owner customer or admin). The first
         event is a snapshot carrying the full order JSON, the assigned
         rider's last known position and the current ETA; then status,
-        assigned and location events arrive as they happen, each with the
-        ETA it implies. Every ETA travels three ways — the `eta`
-        timestamp, `eta_seconds` (whole seconds remaining, floored at 0)
-        and `eta_minutes` (the same remaining time rounded up to whole
-        minutes) — and all three are absent on an event whose order can
-        no longer be delivered. A heartbeat comment fires every 15 s on
-        the same tick that re-reads the order, so a lost pub/sub event is
-        delayed, never lost. The stream closes after the status event for
-        DELIVERED or CANCELLED — a stream opened on an order that is
-        already over answers one snapshot and closes. No timeout applies
-        to this route.
+        assigned and location events arrive as they happen. Every event
+        carries the same top-level envelope — the order_id, the order's
+        current status and the ETA triple: the `eta` timestamp,
+        `eta_seconds` (whole seconds remaining, floored at 0) and
+        `eta_minutes` (the same remaining time rounded up to whole
+        minutes); the triple is absent on an event whose order can no
+        longer be delivered. Location events carry the rider's position
+        both flat and nested in a `rider` object shaped like the
+        snapshot's. A heartbeat comment fires every 15 s on the same
+        tick that re-reads the order, so a lost pub/sub event is
+        delayed, never lost. The stream closes after the status event
+        for DELIVERED or CANCELLED — a stream opened on an order that
+        is already over answers one snapshot and closes. No timeout
+        applies to this route.
       parameters:
         - $ref: '#/components/parameters/OrderID'
         - name: access_token
@@ -561,55 +564,64 @@ components:
         lat: { type: number }
         lng: { type: number }
         ts: { type: integer, description: Unix seconds of the rider's last ping }
-    SnapshotEvent:
+    SSEEventEnvelope:
       type: object
       description: >
-        The first event: the full order, the assigned rider's last known
-        position (absent before assignment) and the ETA.
-      required: [type, order]
+        The top-level fields every stream event carries beside its own
+        payload, so a client can route and render an event without the
+        snapshot.
+      required: [order_id, status]
       properties:
-        type: { type: string, const: snapshot }
-        order: { $ref: '#/components/schemas/Order' }
-        rider: { $ref: '#/components/schemas/LiveRider' }
-        eta: { $ref: '#/components/schemas/ETATimestamp' }
-        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
-        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
-    StatusEvent:
-      type: object
-      description: One committed status transition.
-      required: [type, order_id, status]
-      properties:
-        type: { type: string, const: status }
         order_id: { type: string, format: uuid }
         status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
         eta: { $ref: '#/components/schemas/ETATimestamp' }
         eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
         eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+    SnapshotEvent:
+      allOf:
+        - $ref: '#/components/schemas/SSEEventEnvelope'
+        - type: object
+          description: >
+            The first event: the full order, the assigned rider's last
+            known position (absent before assignment) and the ETA.
+          required: [type, order]
+          properties:
+            type: { type: string, const: snapshot }
+            order: { $ref: '#/components/schemas/Order' }
+            rider: { $ref: '#/components/schemas/LiveRider' }
+    StatusEvent:
+      allOf:
+        - $ref: '#/components/schemas/SSEEventEnvelope'
+        - type: object
+          description: One committed status transition.
+          required: [type]
+          properties:
+            type: { type: string, const: status }
     AssignedEvent:
-      type: object
-      description: The rider a READY order was assigned to.
-      required: [type, order_id, rider_id]
-      properties:
-        type: { type: string, const: assigned }
-        order_id: { type: string, format: uuid }
-        rider_id: { type: string, format: uuid }
-        eta: { $ref: '#/components/schemas/ETATimestamp' }
-        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
-        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+      allOf:
+        - $ref: '#/components/schemas/SSEEventEnvelope'
+        - type: object
+          description: The rider a READY order was assigned to.
+          required: [type, rider_id]
+          properties:
+            type: { type: string, const: assigned }
+            rider_id: { type: string, format: uuid }
     LocationEvent:
-      type: object
-      description: The assigned rider's position and the ETA it implies.
-      required: [type, order_id, rider_id, lat, lng, ts]
-      properties:
-        type: { type: string, const: location }
-        order_id: { type: string, format: uuid }
-        rider_id: { type: string, format: uuid }
-        lat: { type: number, minimum: -90, maximum: 90 }
-        lng: { type: number, minimum: -180, maximum: 180 }
-        ts: { type: integer, description: Unix seconds of the ping }
-        eta: { $ref: '#/components/schemas/ETATimestamp' }
-        eta_seconds: { $ref: '#/components/schemas/ETASeconds' }
-        eta_minutes: { $ref: '#/components/schemas/ETAMinutes' }
+      allOf:
+        - $ref: '#/components/schemas/SSEEventEnvelope'
+        - type: object
+          description: >
+            The assigned rider's position and the ETA it implies. The
+            flat position fields stay, and the same position rides
+            nested in a rider object shaped like the snapshot's.
+          required: [type, rider_id, lat, lng, ts, rider]
+          properties:
+            type: { type: string, const: location }
+            rider_id: { type: string, format: uuid }
+            lat: { type: number, minimum: -90, maximum: 90 }
+            lng: { type: number, minimum: -180, maximum: 180 }
+            ts: { type: integer, description: Unix seconds of the ping }
+            rider: { $ref: '#/components/schemas/LiveRider' }
     ETATimestamp:
       type: string
       format: date-time

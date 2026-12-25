@@ -43,18 +43,28 @@ func (e Event) Terminal() bool {
 	return e.Name == eventNameStatus || e.Name == eventNameSnapshot
 }
 
+// eventCore is the envelope every event shares (DECISIONS 48): the
+// order it belongs to, the order's current status and the ETA triple,
+// so a client can route and render an event without the snapshot.
+type eventCore struct {
+	OrderID    string     `json:"order_id"`
+	Status     string     `json:"status"`
+	ETA        *time.Time `json:"eta,omitempty"`
+	ETASeconds *int64     `json:"eta_seconds,omitempty"`
+	ETAMinutes *int64     `json:"eta_minutes,omitempty"`
+}
+
 // SnapshotEvent is the first event: the full order JSON, the assigned
 // rider's live position and the current ETA.
 type SnapshotEvent struct {
-	Type       string       `json:"type"`
-	Order      orders.Order `json:"order"`
-	Rider      *LiveRider   `json:"rider,omitempty"`
-	ETA        *time.Time   `json:"eta,omitempty"`
-	ETASeconds *int64       `json:"eta_seconds,omitempty"`
-	ETAMinutes *int64       `json:"eta_minutes,omitempty"`
+	Type string `json:"type"`
+	eventCore
+	Order orders.Order `json:"order"`
+	Rider *LiveRider   `json:"rider,omitempty"`
 }
 
-// LiveRider is the assigned rider's last known position.
+// LiveRider is the assigned rider's last known position, the nested
+// shape the snapshot and the location events share.
 type LiveRider struct {
 	RiderID string  `json:"rider_id"`
 	Lat     float64 `json:"lat"`
@@ -64,36 +74,28 @@ type LiveRider struct {
 
 // StatusEvent announces one committed transition.
 type StatusEvent struct {
-	Type       string     `json:"type"`
-	OrderID    string     `json:"order_id"`
-	Status     string     `json:"status"`
-	ETA        *time.Time `json:"eta,omitempty"`
-	ETASeconds *int64     `json:"eta_seconds,omitempty"`
-	ETAMinutes *int64     `json:"eta_minutes,omitempty"`
+	Type string `json:"type"`
+	eventCore
 }
 
 // AssignedEvent announces the rider the order went to.
 type AssignedEvent struct {
-	Type       string     `json:"type"`
-	OrderID    string     `json:"order_id"`
-	RiderID    string     `json:"rider_id"`
-	ETA        *time.Time `json:"eta,omitempty"`
-	ETASeconds *int64     `json:"eta_seconds,omitempty"`
-	ETAMinutes *int64     `json:"eta_minutes,omitempty"`
+	Type string `json:"type"`
+	eventCore
+	RiderID string `json:"rider_id"`
 }
 
-// LocationEvent carries the rider's position and the ETA it implies; the
-// ETA moves as the rider moves.
+// LocationEvent carries the rider's position and the ETA it implies;
+// the flat fields stay, and the position also rides nested in a rider
+// object shaped like the snapshot's (DECISIONS 48).
 type LocationEvent struct {
-	Type       string     `json:"type"`
-	OrderID    string     `json:"order_id"`
-	RiderID    string     `json:"rider_id"`
-	Lat        float64    `json:"lat"`
-	Lng        float64    `json:"lng"`
-	Ts         int64      `json:"ts"`
-	ETA        *time.Time `json:"eta,omitempty"`
-	ETASeconds *int64     `json:"eta_seconds,omitempty"`
-	ETAMinutes *int64     `json:"eta_minutes,omitempty"`
+	Type string `json:"type"`
+	eventCore
+	RiderID string    `json:"rider_id"`
+	Lat     float64   `json:"lat"`
+	Lng     float64   `json:"lng"`
+	Ts      int64     `json:"ts"`
+	Rider   LiveRider `json:"rider"`
 }
 
 // Stream is one open connection's state: the last known order view, the
@@ -120,10 +122,10 @@ func (st *Stream) Ready() <-chan struct{} { return st.sub.Ready() }
 // snapshotEvent renders the first event from the current view; it
 // carries the status, so a terminal order's snapshot ends the stream.
 func (st *Stream) snapshotEvent() (Event, error) {
-	etaAt, seconds, minutes := st.etaFields()
 	payload := SnapshotEvent{
-		Type: eventNameSnapshot, Order: st.order,
-		ETA: etaAt, ETASeconds: seconds, ETAMinutes: minutes,
+		Type:      eventNameSnapshot,
+		eventCore: st.envelope(string(st.order.Status)),
+		Order:     st.order,
 	}
 	if st.pos != nil && st.order.AssignedRiderID != nil {
 		payload.Rider = &LiveRider{
@@ -216,14 +218,9 @@ func (st *Stream) applyStatus(status string) []Event {
 	}
 	st.lastStatus = orders.Status(status)
 	st.order.Status = orders.Status(status)
-	etaAt, seconds, minutes := st.etaFields()
 	event, err := render(eventNameStatus, st.order.Status, StatusEvent{
-		Type:       eventNameStatus,
-		OrderID:    st.order.ID.String(),
-		Status:     status,
-		ETA:        etaAt,
-		ETASeconds: seconds,
-		ETAMinutes: minutes,
+		Type:      eventNameStatus,
+		eventCore: st.envelope(status),
 	})
 	if err != nil {
 		st.svc.log.Error("render status event", "order_id", st.order.ID, "error", err)
@@ -254,14 +251,10 @@ func (st *Stream) applyAssignment(ctx context.Context, riderID string) []Event {
 	}
 	st.pos = st.svc.position(ctx, &id)
 	st.lastLocation = st.pos
-	etaAt, seconds, minutes := st.etaFields()
 	event, err := render(eventNameAssigned, "", AssignedEvent{
-		Type:       eventNameAssigned,
-		OrderID:    st.order.ID.String(),
-		RiderID:    id.String(),
-		ETA:        etaAt,
-		ETASeconds: seconds,
-		ETAMinutes: minutes,
+		Type:      eventNameAssigned,
+		eventCore: st.envelope(string(st.order.Status)),
+		RiderID:   id.String(),
 	})
 	if err != nil {
 		st.svc.log.Error("render assigned event", "order_id", st.order.ID, "error", err)
@@ -292,17 +285,18 @@ func (st *Stream) locationEvent(ping riders.PingEvent) []Event {
 	}
 	st.pos = &ping
 	st.lastLocation = &ping
-	etaAt, seconds, minutes := st.etaFields()
+	flat := LiveRider{
+		RiderID: st.order.AssignedRiderID.String(),
+		Lat:     ping.Lat, Lng: ping.Lng, Ts: ping.Ts,
+	}
 	event, err := render(eventNameLocation, "", LocationEvent{
-		Type:       eventNameLocation,
-		OrderID:    st.order.ID.String(),
-		RiderID:    st.order.AssignedRiderID.String(),
-		Lat:        ping.Lat,
-		Lng:        ping.Lng,
-		Ts:         ping.Ts,
-		ETA:        etaAt,
-		ETASeconds: seconds,
-		ETAMinutes: minutes,
+		Type:      eventNameLocation,
+		eventCore: st.envelope(string(st.order.Status)),
+		RiderID:   flat.RiderID,
+		Lat:       flat.Lat,
+		Lng:       flat.Lng,
+		Ts:        flat.Ts,
+		Rider:     flat,
 	})
 	if err != nil {
 		st.svc.log.Error("render location event", "order_id", st.order.ID, "error", err)
@@ -322,6 +316,19 @@ func (st *Stream) etaFields() (at *time.Time, seconds, minutes *int64) {
 	}
 	s, m := etaNumeric(etaAt, now)
 	return &etaAt, &s, &m
+}
+
+// envelope renders the half of every event the stream shares: the
+// order it belongs to, the order's current status and the ETA triple.
+func (st *Stream) envelope(status string) eventCore {
+	etaAt, seconds, minutes := st.etaFields()
+	return eventCore{
+		OrderID:    st.order.ID.String(),
+		Status:     status,
+		ETA:        etaAt,
+		ETASeconds: seconds,
+		ETAMinutes: minutes,
+	}
 }
 
 // moved reports a position change beyond geohash jitter, so a re-read of

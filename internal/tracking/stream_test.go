@@ -207,6 +207,120 @@ func TestLocationEventsETAShrinksTowardTheDrop(t *testing.T) {
 	}
 }
 
+// TestEveryEventCarriesTheEnvelope pins the hardening contract: every
+// event carries top-level order_id, status and the ETA triple, and the
+// location event nests the rider the way the snapshot does.
+func TestEveryEventCarriesTheEnvelope(t *testing.T) {
+	svc := newTestService(t)
+	rider := uuid.New()
+	stream := newTestStream(t, svc, rider, true)
+
+	// the snapshot of an assigned rider with a live position carries
+	// the envelope plus the nested rider object
+	stream.pos = &riders.PingEvent{Lat: 28.60, Lng: 77.20, Ts: 7}
+	snapshot, err := stream.snapshotEvent()
+	if err != nil {
+		t.Fatalf("render snapshot: %v", err)
+	}
+	snapshotTop := topLevelKeys(t, snapshot.Data)
+	for _, key := range []string{"order_id", "status", "eta", "eta_seconds", "eta_minutes", "order", "rider"} {
+		if _, ok := snapshotTop[key]; !ok {
+			t.Fatalf("the snapshot has no top-level %q: %s", key, snapshot.Data)
+		}
+	}
+	if snapshotTop["order_id"] != testOrderID.String() {
+		t.Fatalf("snapshot order_id = %v, want %s", snapshotTop["order_id"], testOrderID)
+	}
+	if snapshotTop["status"] != string(orders.StatusReady) {
+		t.Fatalf("snapshot status = %v, want READY", snapshotTop["status"])
+	}
+
+	// the status event keeps its own fields and gains the ETA pair
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "PICKED_UP"})
+	statusEvents := stream.Drain(context.Background())
+	if len(statusEvents) != 1 {
+		t.Fatalf("PICKED_UP produced %v, want one status event", statusEvents)
+	}
+	statusTop := topLevelKeys(t, statusEvents[0].Data)
+	for _, key := range []string{"order_id", "status", "eta", "eta_seconds", "eta_minutes"} {
+		if _, ok := statusTop[key]; !ok {
+			t.Fatalf("the status event has no top-level %q: %s", key, statusEvents[0].Data)
+		}
+	}
+	if statusTop["order_id"] != testOrderID.String() || statusTop["status"] != "PICKED_UP" {
+		t.Fatalf("status envelope = %v/%v, want the order and PICKED_UP",
+			statusTop["order_id"], statusTop["status"])
+	}
+
+	// the location event keeps its flat fields and nests the rider
+	pushPing(t, stream, riders.PingEvent{Lat: 28.601, Lng: 77.201, Ts: 9})
+	locationEvents := stream.Drain(context.Background())
+	if len(locationEvents) != 1 {
+		t.Fatalf("the ping produced %v, want one location event", locationEvents)
+	}
+	var location LocationEvent
+	if err := json.Unmarshal(locationEvents[0].Data, &location); err != nil {
+		t.Fatalf("decode location event: %v", err)
+	}
+	if location.RiderID != rider.String() || location.OrderID != testOrderID.String() ||
+		location.Status != "PICKED_UP" {
+		t.Fatalf("location envelope = %+v, want the rider, the order and PICKED_UP", location)
+	}
+	if location.Lat != 28.601 || location.Lng != 77.201 || location.Ts != 9 {
+		t.Fatalf("the flat position fields moved: %+v", location)
+	}
+	// the nested rider mirrors the flat fields, snapshot-shaped
+	if location.Rider.RiderID != rider.String() || location.Rider.Lat != 28.601 ||
+		location.Rider.Lng != 77.201 || location.Rider.Ts != 9 {
+		t.Fatalf("the nested rider = %+v, want the same position flat", location.Rider)
+	}
+
+	// the assigned event names its rider beside the envelope
+	other := uuid.New()
+	pushOrder(t, stream, OrderMessage{Type: messageTypeAssigned, RiderID: other.String()})
+	assignedEvents := stream.Drain(context.Background())
+	if len(assignedEvents) != 1 {
+		t.Fatalf("the assignment produced %v, want one assigned event", assignedEvents)
+	}
+	var assigned AssignedEvent
+	if err := json.Unmarshal(assignedEvents[0].Data, &assigned); err != nil {
+		t.Fatalf("decode assigned event: %v", err)
+	}
+	if assigned.RiderID != other.String() || assigned.OrderID != testOrderID.String() ||
+		assigned.Status != "PICKED_UP" {
+		t.Fatalf("assigned envelope = %+v, want the new rider and the order", assigned)
+	}
+
+	// a terminal status carries the envelope but promises no ETA
+	pushOrder(t, stream, OrderMessage{Type: messageTypeStatus, Status: "DELIVERED"})
+	terminalEvents := stream.Drain(context.Background())
+	if len(terminalEvents) != 1 {
+		t.Fatalf("DELIVERED produced %v, want one status event", terminalEvents)
+	}
+	terminalTop := topLevelKeys(t, terminalEvents[0].Data)
+	for _, key := range []string{"order_id", "status"} {
+		if _, ok := terminalTop[key]; !ok {
+			t.Fatalf("the terminal event has no top-level %q: %s", key, terminalEvents[0].Data)
+		}
+	}
+	for _, key := range []string{"eta", "eta_seconds", "eta_minutes"} {
+		if _, ok := terminalTop[key]; ok {
+			t.Fatalf("the terminal event still promises %q: %s", key, terminalEvents[0].Data)
+		}
+	}
+}
+
+// topLevelKeys decodes one event's JSON into its top-level members, so
+// the tests can assert where a field sits, not just that it exists.
+func topLevelKeys(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	var top map[string]any
+	if err := json.Unmarshal(data, &top); err != nil {
+		t.Fatalf("decode event data: %v (%s)", err, data)
+	}
+	return top
+}
+
 func TestStreamClosesOnTerminalStatus(t *testing.T) {
 	svc := newTestService(t)
 	stream := newTestStream(t, svc, uuid.New(), true)

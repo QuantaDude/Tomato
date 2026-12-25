@@ -421,6 +421,8 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 
 	assignedRaw := stream.nextEvent(t, "assigned", "the assignment")
 	var assigned struct {
+		OrderID    string     `json:"order_id"`
+		Status     string     `json:"status"`
 		RiderID    string     `json:"rider_id"`
 		ETA        *time.Time `json:"eta"`
 		ETASeconds *int64     `json:"eta_seconds"`
@@ -432,6 +434,11 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if assigned.RiderID != env.rider.ID.String() {
 		t.Fatalf("assigned rider = %s, want %s", assigned.RiderID, env.rider.ID)
 	}
+	// the envelope: the order and its current status travel on every event
+	if assigned.OrderID != order.ID.String() || assigned.Status != "READY" {
+		t.Fatalf("assigned envelope = %s/%s, want the READY order",
+			assigned.OrderID, assigned.Status)
+	}
 	if assigned.ETA == nil || assigned.ETASeconds == nil || assigned.ETAMinutes == nil {
 		t.Fatalf("the assigned event carries no ETA triple: %s", assignedRaw)
 	}
@@ -442,9 +449,18 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	env.pingRiderAt(t, 1000)
 	farRaw := stream.nextEvent(t, "location", "the first ping")
 	var farLocation struct {
-		RiderID    string     `json:"rider_id"`
-		Lat        float64    `json:"lat"`
-		Lng        float64    `json:"lng"`
+		OrderID string  `json:"order_id"`
+		Status  string  `json:"status"`
+		RiderID string  `json:"rider_id"`
+		Lat     float64 `json:"lat"`
+		Lng     float64 `json:"lng"`
+		Ts      int64   `json:"ts"`
+		Rider   struct {
+			RiderID string  `json:"rider_id"`
+			Lat     float64 `json:"lat"`
+			Lng     float64 `json:"lng"`
+			Ts      int64   `json:"ts"`
+		} `json:"rider"`
 		ETA        *time.Time `json:"eta"`
 		ETASeconds *int64     `json:"eta_seconds"`
 		ETAMinutes *int64     `json:"eta_minutes"`
@@ -454,6 +470,19 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	}
 	if farLocation.RiderID != env.rider.ID.String() {
 		t.Fatalf("location rider = %s, want %s", farLocation.RiderID, env.rider.ID)
+	}
+	if farLocation.OrderID != order.ID.String() || farLocation.Status != "READY" {
+		t.Fatalf("location envelope = %s/%s, want the READY order",
+			farLocation.OrderID, farLocation.Status)
+	}
+	// the flat position fields stay, and the rider object mirrors them
+	// the way the snapshot's does
+	if farLocation.Rider.RiderID != env.rider.ID.String() ||
+		farLocation.Rider.Lat != farLocation.Lat ||
+		farLocation.Rider.Lng != farLocation.Lng ||
+		farLocation.Rider.Ts != farLocation.Ts {
+		t.Fatalf("the nested rider = %+v, want the flat position %v/%v/%d",
+			farLocation.Rider, farLocation.Lat, farLocation.Lng, farLocation.Ts)
 	}
 	if farLocation.ETA == nil || farLocation.ETASeconds == nil || farLocation.ETAMinutes == nil {
 		t.Fatalf("the location event carries no ETA triple: %s", farRaw)
@@ -496,6 +525,7 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	env.moveOrderTo(t, order.ID, "PICKED_UP")
 	pickedRaw := stream.nextEvent(t, "status", "the PICKED_UP status")
 	var picked struct {
+		OrderID    string     `json:"order_id"`
 		Status     string     `json:"status"`
 		ETA        *time.Time `json:"eta"`
 		ETASeconds *int64     `json:"eta_seconds"`
@@ -504,8 +534,9 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if err := json.Unmarshal(pickedRaw, &picked); err != nil {
 		t.Fatalf("decode PICKED_UP: %v", err)
 	}
-	if picked.Status != "PICKED_UP" {
-		t.Fatalf("status event = %s, want PICKED_UP", picked.Status)
+	if picked.Status != "PICKED_UP" || picked.OrderID != order.ID.String() {
+		t.Fatalf("status event = %s on %s, want PICKED_UP on the order",
+			picked.Status, picked.OrderID)
 	}
 	if picked.ETASeconds == nil || picked.ETAMinutes == nil {
 		t.Fatalf("the PICKED_UP status event carries no numeric ETA: %s", pickedRaw)
@@ -515,6 +546,7 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	env.moveOrderTo(t, order.ID, "DELIVERED")
 	deliveredRaw := stream.nextEvent(t, "status", "the DELIVERED status")
 	var delivered struct {
+		OrderID    string     `json:"order_id"`
 		Status     string     `json:"status"`
 		ETA        *time.Time `json:"eta"`
 		ETASeconds *int64     `json:"eta_seconds"`
@@ -523,8 +555,9 @@ func TestTrackStreamShowsTheWholeDelivery(t *testing.T) {
 	if err := json.Unmarshal(deliveredRaw, &delivered); err != nil {
 		t.Fatalf("decode DELIVERED: %v", err)
 	}
-	if delivered.Status != "DELIVERED" {
-		t.Fatalf("status event = %s, want DELIVERED", delivered.Status)
+	if delivered.Status != "DELIVERED" || delivered.OrderID != order.ID.String() {
+		t.Fatalf("status event = %s on %s, want DELIVERED on the order",
+			delivered.Status, delivered.OrderID)
 	}
 	// the order is over: a terminal event promises nothing, and the
 	// numeric pair is absent, not zero
