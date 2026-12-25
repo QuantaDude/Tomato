@@ -1002,6 +1002,82 @@ func TestPickedUpETAIncludesTheEarlierOrderOfTheSameRider(t *testing.T) {
 	}
 }
 
+// TestOneOpenStreamKeepsTheCarriedETACurrent pins the open stream's stop
+// freshness (DECISIONS 61): one stream stays open across the second pickup
+// and the first delivery with no 15 s tick, so the events must price it.
+func TestOneOpenStreamKeepsTheCarriedETACurrent(t *testing.T) {
+	env := newStreamEnv(t)
+	// no tick may run during the test: the re-read it triggers would
+	// hide a stale view from the status and location events
+	env.server.heartbeatInterval = time.Hour
+
+	rest := orders.Drop{Lat: 28.61, Lng: 77.20}
+	firstDrop := orders.Drop{Lat: 28.61, Lng: 77.20 + 1000.0/100000}
+	secondDrop := orders.Drop{Lat: 28.61 + 3000.0/6371000.0*180/math.Pi, Lng: 77.20}
+
+	first := env.readyOrderDroppingAt(t, "open-first-"+uuid.NewString(), firstDrop)
+	second := env.readyOrderDroppingAt(t, "open-second-"+uuid.NewString(), secondDrop)
+
+	firstOffer := env.offerRider(t, first.ID)
+	env.acceptOffer(t, first.ID, firstOffer)
+	secondOffer := env.offerRider(t, second.ID)
+	env.acceptOffer(t, second.ID, secondOffer)
+
+	env.pingRiderAt(t, 0)
+	// one stream, opened while the second order is still READY and
+	// never reopened: both assertions below run through it
+	stream := env.openStream(t,
+		"/api/orders/"+second.ID.String()+"/track", env.customer.Token)
+	stream.nextEvent(t, "snapshot", "the snapshot")
+
+	env.moveOrderTo(t, first.ID, "PICKED_UP")
+	env.moveOrderTo(t, second.ID, "PICKED_UP")
+	pickedUpRaw := stream.nextEvent(t, "status", "the second order's PICKED_UP")
+	var pickedUp struct {
+		Status     string `json:"status"`
+		ETASeconds *int64 `json:"eta_seconds"`
+	}
+	if err := json.Unmarshal(pickedUpRaw, &pickedUp); err != nil {
+		t.Fatalf("decode status event: %v (%s)", err, string(pickedUpRaw))
+	}
+	if pickedUp.Status != "PICKED_UP" || pickedUp.ETASeconds == nil {
+		t.Fatalf("status event = %s, want PICKED_UP with an ETA: %s",
+			pickedUp.Status, string(pickedUpRaw))
+	}
+	// the detour prices the second pickup through the first drop:
+	// rest -> firstDrop -> secondDrop, not the direct 3 km leg
+	wantDetour := int64(legsOf(rest, firstDrop, secondDrop).Seconds())
+	if *pickedUp.ETASeconds < wantDetour-30 || *pickedUp.ETASeconds > wantDetour+30 {
+		t.Fatalf("the PICKED_UP eta_seconds = %d, want the detour legs ~%d",
+			*pickedUp.ETASeconds, wantDetour)
+	}
+
+	// the first order's delivery publishes on its own channel, which
+	// this stream never hears; the next ping must still drop the stop
+	env.moveOrderTo(t, first.ID, "DELIVERED")
+	env.pingRiderAt(t, 100)
+	locationRaw := stream.nextEvent(t, "location", "the ping after the delivery")
+	var location struct {
+		ETASeconds *int64 `json:"eta_seconds"`
+	}
+	if err := json.Unmarshal(locationRaw, &location); err != nil {
+		t.Fatalf("decode location event: %v (%s)", err, string(locationRaw))
+	}
+	if location.ETASeconds == nil {
+		t.Fatalf("the location event carries no eta_seconds: %s", string(locationRaw))
+	}
+	near := orders.Drop{Lat: 28.61, Lng: 77.20 + 100.0/100000}
+	wantDirect := int64(legsOf(near, secondDrop).Seconds())
+	if *location.ETASeconds < wantDirect-30 || *location.ETASeconds > wantDirect+30 {
+		t.Fatalf("eta_seconds after the delivery = %d, want the direct leg ~%d",
+			*location.ETASeconds, wantDirect)
+	}
+	if *location.ETASeconds >= *pickedUp.ETASeconds {
+		t.Fatalf("the delivered stop stayed in the route: %d then %d",
+			*pickedUp.ETASeconds, *location.ETASeconds)
+	}
+}
+
 // TestTrackConcurrentStreams pins the hub's fan-out under the race
 // detector: several customers and the admin watch one order, and every
 // stream sees the same ordered milestones and closes at the end.

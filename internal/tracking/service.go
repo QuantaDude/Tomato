@@ -115,8 +115,13 @@ func (s *Service) pickup(ctx context.Context, restaurantID uuid.UUID) (orders.Dr
 // serving order, DECISIONS 61): the rider's other undelivered picked-up
 // orders picked up earlier. The order's own row ends the prefix.
 func (s *Service) batchedStops(ctx context.Context, order orders.Order) ([]orders.Drop, error) {
-	if s.db == nil || order.AssignedRiderID == nil || order.Status != orders.StatusPickedUp {
+	if order.AssignedRiderID == nil || order.Status != orders.StatusPickedUp {
 		return nil, nil
+	}
+	if s.db == nil {
+		// an unconfigured database is a failed read, not "no stops":
+		// the caller must keep the stops it already has
+		return nil, ErrNotConfigured
 	}
 	rows, err := s.db.Query(ctx, `
 		SELECT o.id, o.delivery_lat, o.delivery_lng

@@ -149,7 +149,7 @@ func (st *Stream) Drain(ctx context.Context) []Event {
 		case msg.channel == orderChannel(st.order.ID):
 			events = append(events, st.applyOrderMessage(ctx, msg.payload)...)
 		case strings.HasPrefix(msg.channel, riders.ChannelPrefix):
-			events = append(events, st.applyPing(msg.payload)...)
+			events = append(events, st.applyPing(ctx, msg.payload)...)
 		}
 	}
 	return events
@@ -176,7 +176,7 @@ func (st *Stream) Refresh(ctx context.Context) ([]Event, error) {
 
 	var events []Event
 	if order.Status != st.lastStatus {
-		events = append(events, st.applyStatus(string(order.Status))...)
+		events = append(events, st.applyStatus(ctx, string(order.Status))...)
 	}
 	if order.AssignedRiderID != nil &&
 		(st.lastRider == nil || *st.lastRider != *order.AssignedRiderID) {
@@ -219,7 +219,7 @@ func (st *Stream) applyOrderMessage(ctx context.Context, payload []byte) []Event
 	}
 	switch msg.Type {
 	case messageTypeStatus:
-		return st.applyStatus(msg.Status)
+		return st.applyStatus(ctx, msg.Status)
 	case messageTypeAssigned:
 		return st.applyAssignment(ctx, msg.RiderID)
 	}
@@ -231,13 +231,18 @@ func (st *Stream) applyOrderMessage(ctx context.Context, payload []byte) []Event
 // applyStatus updates the view and renders a status event, skipping
 // repeats, older-than-rendered statuses and unknown names, so the
 // wire stays monotonic (DECISIONS 62).
-func (st *Stream) applyStatus(status string) []Event {
+func (st *Stream) applyStatus(ctx context.Context, status string) []Event {
 	next := orders.Status(status)
 	if orders.StatusRank(next) <= orders.StatusRank(st.lastStatus) {
 		return nil
 	}
 	st.lastStatus = next
 	st.order.Status = orders.Status(status)
+	// the event's ETA chains the stops, and only a fresh read knows
+	// them: the view was last priced while the order was not picked up
+	if next == orders.StatusPickedUp {
+		st.refreshStops(ctx, st.order)
+	}
 	event, err := render(eventNameStatus, st.order.Status, StatusEvent{
 		Type:      eventNameStatus,
 		eventCore: st.envelope(status),
@@ -285,8 +290,10 @@ func (st *Stream) applyAssignment(ctx context.Context, riderID string) []Event {
 	return []Event{event}
 }
 
-// applyPing renders one rider ping as a location event.
-func (st *Stream) applyPing(payload []byte) []Event {
+// applyPing renders one rider ping as a location event, re-reading
+// the carried stops first: the earlier order's delivery publishes on
+// its own channel, so the ping is the only cue the route shortened.
+func (st *Stream) applyPing(ctx context.Context, payload []byte) []Event {
 	if st.order.AssignedRiderID == nil {
 		return nil
 	}
@@ -302,6 +309,11 @@ func (st *Stream) applyPing(payload []byte) []Event {
 	if st.lastLocation != nil && ping.Ts <= st.lastLocation.Ts &&
 		!moved(st.lastLocation, &ping) {
 		return nil
+	}
+	// a carried stop may have been delivered since the last read, and
+	// that delivery publishes on the other order's channel, not here
+	if len(st.stops) > 0 {
+		st.refreshStops(ctx, st.order)
 	}
 	return st.locationEvent(ping)
 }
