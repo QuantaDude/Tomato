@@ -1,0 +1,14 @@
+{{define "summary"}}
+{{if .HasErrors}}
+<section class="summary" id="error-summary" role="alert" aria-labelledby="error-summary-title" tabindex="-1">
+  <h2 class="summary__title" id="error-summary-title">There is a problem</h2>
+  <ul class="summary__list">
+    {{$fields := .Errors}}
+    {{range $name, $message := $fields}}
+    <li><a class="summary__link" href="#{{$name}}">{{$message}}</a></li>
+    {{end}}
+    {{if .General}}<li>{{.General}}</li>{{end}}
+  </ul>
+</section>
+{{end}}
+{{end}}

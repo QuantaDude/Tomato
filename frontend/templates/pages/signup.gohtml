@@ -1,0 +1,22 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="card card--gutter auth-card">
+  <div class="auth-card__art">
+    <img src="/static/assets/gopher-chef.webp" alt="" width="420" height="392" class="auth-card__img">
+  </div>
+  <div class="auth-card__body">
+    <p class="eyebrow">Create account</p>
+    <h1 class="title">Join Tomato Live</h1>
+    <p class="lede">One account, and your orders, addresses and live tracking come with it.</p>
+    {{template "summary" .Form}}
+    <form class="form" method="post" action="/signup" novalidate>
+      <input type="hidden" name="next" value="{{.Next}}">
+      {{template "field" (dict "name" "name" "label" "Your name" "type" "text" "value" .Form.Values.name "error" .Form.Errors.name "autocomplete" "name" "inputmode" "text")}}
+      {{template "field" (dict "name" "email" "label" "Email address" "type" "email" "value" .Form.Values.email "error" .Form.Errors.email "autocomplete" "email")}}
+      {{template "field" (dict "name" "password" "label" "Password" "type" "password" "value" "" "error" .Form.Errors.password "autocomplete" "new-password" "hint" "8 to 72 characters." "toggle" true)}}
+      <button class="btn btn--primary btn--full" type="submit">Create account</button>
+    </form>
+    <p class="form-foot">Already have an account? <a class="link" href="/signin?next={{.Next}}">Sign in</a></p>
+  </div>
+</section>
+{{end}}

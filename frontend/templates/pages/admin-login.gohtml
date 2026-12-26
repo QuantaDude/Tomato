@@ -1,0 +1,17 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="card card--gutter auth-card auth-card--admin">
+  <div class="auth-card__body">
+    <p class="eyebrow">Administrators only</p>
+    <h1 class="title">Operations sign in</h1>
+    <p class="lede">The dispatch console for the Tomato Live operations team.</p>
+    {{template "summary" .Form}}
+    <form class="form" method="post" action="/admin/login" novalidate>
+      <input type="hidden" name="next" value="{{.Next}}">
+      {{template "field" (dict "name" "email" "label" "Administrator email" "type" "email" "value" .Form.Values.email "error" .Form.Errors.email "autocomplete" "email")}}
+      {{template "field" (dict "name" "password" "label" "Password" "type" "password" "value" "" "error" .Form.Errors.password "autocomplete" "current-password" "toggle" true)}}
+      <button class="btn btn--primary btn--full" type="submit">Sign in</button>
+    </form>
+  </div>
+</section>
+{{end}}

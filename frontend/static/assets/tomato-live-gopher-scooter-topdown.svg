@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="768" viewBox="0 0 512 768">
+  <title>Top-down Tomato delivery gopher on a scooter</title>
+  <desc>Transparent vector illustration of a blue gopher delivery rider seated naturally on a red scooter, viewed directly from above.</desc>
+  <defs>
+    <style>
+      .ink{stroke:#17251f;stroke-width:12;stroke-linecap:round;stroke-linejoin:round}
+      .thin{stroke:#17251f;stroke-width:8;stroke-linecap:round;stroke-linejoin:round}
+      .blue{fill:#62b6e8}.blue2{fill:#3b91c8}.red{fill:#e84b3c}
+      .green{fill:#68ad55}.cream{fill:#fff0d5}.dark{fill:#26342f}
+    </style>
+  </defs>
+
+  <!-- Scooter wheels: front at the top, rear at the bottom -->
+  <g class="ink dark">
+    <rect x="220" y="28" width="72" height="154" rx="34"/>
+    <rect x="220" y="586" width="72" height="154" rx="34"/>
+  </g>
+  <g fill="#65716b" stroke="#17251f" stroke-width="8">
+    <rect x="237" y="42" width="38" height="126" rx="18"/>
+    <rect x="237" y="600" width="38" height="126" rx="18"/>
+  </g>
+  <g fill="#aab3ad" stroke="#17251f" stroke-width="6">
+    <path d="M256 53v104M256 611v104"/>
+  </g>
+
+  <!-- Handlebar and front fork -->
+  <path d="M256 145v72" fill="none" class="ink"/>
+  <path d="M160 174 Q256 145 352 174" fill="none" class="ink"/>
+  <path d="M152 160l-4 28M360 160l4 28" fill="none" class="ink"/>
+  <rect x="137" y="151" width="42" height="25" rx="12" class="red ink"/>
+  <rect x="333" y="151" width="42" height="25" rx="12" class="red ink"/>
+
+  <!-- Scooter body shell and footboard -->
+  <path d="M210 180 Q190 213 194 270 L194 548 Q194 584 224 604 L288 604 Q318 584 318 548 L318 270 Q322 213 302 180 Z"
+        fill="#e84b3c" class="ink"/>
+  <path d="M226 208 Q256 190 286 208 L293 286 L219 286 Z" fill="#f36a55" class="thin"/>
+  <path d="M218 470 Q256 448 294 470 L294 566 Q256 590 218 566 Z" fill="#2d3b35" class="thin"/>
+  <path d="M228 490h56M228 510h56M228 530h56" stroke="#718078" stroke-width="7" stroke-linecap="round"/>
+  <path d="M205 320h-18v105h18M307 320h18v105h-18" fill="none" class="thin"/>
+  <path d="M192 370h-25v56h25M320 370h25v56h-25" fill="#394740" class="thin"/>
+
+  <!-- Rear delivery box with tomato emblem -->
+  <rect x="174" y="565" width="164" height="92" rx="22" fill="#e84b3c" class="ink"/>
+  <path d="M203 579h106v62H203z" fill="#f36a55" class="thin"/>
+  <path d="M256 592c-19-17-42 1-34 23 7 19 34 28 34 28s27-9 34-28c8-22-15-40-34-23z"
+        fill="#e94d3e" stroke="#17251f" stroke-width="6"/>
+  <path d="M256 590q-2-16 12-21M256 590q-17-15-29-7M256 590q17-15 29-7"
+        fill="none" stroke="#68ad55" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Gopher seated on the saddle, viewed from directly above -->
+  <!-- legs and feet on the scooter footboard -->
+  <path d="M222 421 Q190 445 190 483 L203 524 Q213 543 232 531 L246 496 L266 496 L280 531 Q299 543 309 524 L322 483 Q322 445 290 421"
+        fill="#3b91c8" class="ink"/>
+  <path d="M196 506q-17 14-5 34 13 16 34 3l10-15-14-25zM286 528l10 15q21 13 34-3 12-20-5-34l-25-3z"
+        fill="#26342f" class="thin"/>
+
+  <!-- torso and jacket -->
+  <path d="M190 332 Q190 294 224 280 Q256 266 288 280 Q322 294 322 332 L312 440 Q304 470 256 475 Q208 470 200 440 Z"
+        fill="#62b6e8" class="ink"/>
+  <path d="M222 305q34 20 68 0l-9 116q-25 18-50 0z" fill="#3b91c8" class="thin"/>
+  <path d="M256 307v135" fill="none" stroke="#17251f" stroke-width="7"/>
+  <path d="M237 354h38" stroke="#d7effb" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- arms reaching the grips -->
+  <path d="M205 315 Q177 292 168 255 L157 194 Q155 176 171 171 Q188 168 193 187 L214 258 L238 286"
+        fill="#62b6e8" class="ink"/>
+  <path d="M307 315 Q335 292 344 255 L355 194 Q357 176 341 171 Q324 168 319 187 L298 258 L274 286"
+        fill="#62b6e8" class="ink"/>
+  <path d="M150 173q-9-15 4-25 15-11 27 2l8 16-15 19zM362 173q9-15-4-25-15-11-27 2l-8 16 15 19z"
+        fill="#3b91c8" class="thin"/>
+
+  <!-- head, ears and muzzle -->
+  <path d="M194 258 Q174 225 185 195 Q193 170 217 181 Q256 151 295 181 Q319 170 327 195 Q338 225 318 258 Q312 303 256 313 Q200 303 194 258Z"
+        fill="#62b6e8" class="ink"/>
+  <path d="M193 220q-29-36-42-9-8 22 30 48M319 220q29-36 42-9 8 22-30 48"
+        fill="#62b6e8" class="ink"/>
+  <path d="M215 245q-12-12-23-2M297 245q12-12 23-2" fill="none" class="thin"/>
+  <ellipse cx="235" cy="245" rx="7" ry="10" fill="#17251f"/>
+  <ellipse cx="277" cy="245" rx="7" ry="10" fill="#17251f"/>
+  <path d="M236 270q20-15 40 0-4 23-20 23t-20-23z" fill="#fff0d5" class="thin"/>
+  <path d="M256 271v14" fill="none" class="thin"/>
+  <path d="M242 289q14 10 28 0" fill="none" class="thin"/>
+
+  <!-- red helmet with green tomato-leaf accent -->
+  <path d="M190 222 Q177 166 220 139 Q256 117 292 139 Q335 166 322 222 Q300 202 256 201 Q212 202 190 222Z"
+        fill="#e84b3c" class="ink"/>
+  <path d="M215 158q41-28 82 0" fill="none" stroke="#ff9580" stroke-width="9" stroke-linecap="round"/>
+  <path d="M256 139q-4-19 11-29M256 139q-20-16-32-7M256 139q19-18 34-9"
+        fill="none" stroke="#68ad55" stroke-width="9" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,21 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="card card--gutter auth-card">
+  <div class="auth-card__art">
+    <img src="/static/assets/gopher-delivery.webp" alt="" width="420" height="399" class="auth-card__img">
+  </div>
+  <div class="auth-card__body">
+    <p class="eyebrow">Sign in</p>
+    <h1 class="title">Welcome back</h1>
+    <p class="lede">Pick up where you left off — your orders and live tracking are waiting.</p>
+    {{template "summary" .Form}}
+    <form class="form" method="post" action="/signin" novalidate>
+      <input type="hidden" name="next" value="{{.Next}}">
+      {{template "field" (dict "name" "email" "label" "Email address" "type" "email" "value" .Form.Values.email "error" .Form.Errors.email "autocomplete" "email")}}
+      {{template "field" (dict "name" "password" "label" "Password" "type" "password" "value" "" "error" .Form.Errors.password "autocomplete" "current-password" "toggle" true)}}
+      <button class="btn btn--primary btn--full" type="submit">Sign in</button>
+    </form>
+    <p class="form-foot">New here? <a class="link" href="/signup?next={{.Next}}">Create your account</a></p>
+  </div>
+</section>
+{{end}}

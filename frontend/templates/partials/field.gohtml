@@ -1,0 +1,16 @@
+{{define "field"}}
+<div class="field{{if .error}} field--error{{end}}">
+  <label class="field__label" for="{{.name}}">{{.label}}</label>
+  {{if .hint}}<p class="field__hint" id="{{.name}}-hint">{{.hint}}</p>{{end}}
+  <div class="field__control">
+    <input class="field__input" id="{{.name}}" name="{{.name}}" type="{{.type}}"
+      value="{{.value}}" autocomplete="{{.autocomplete}}" autocapitalize="off" spellcheck="false"
+      {{- if .inputmode}} inputmode="{{.inputmode}}"{{end -}}
+      {{- if .error}} aria-invalid="true" aria-describedby="{{.name}}-error{{if .hint}} {{.name}}-hint{{end}}"
+      {{- else if .hint}} aria-describedby="{{.name}}-hint"{{end -}}>
+    {{if .toggle}}<button type="button" class="field__toggle" data-toggle-password="{{.name}}"
+      aria-controls="{{.name}}" aria-pressed="false">Show</button>{{end}}
+  </div>
+  {{if .error}}<p class="field__error" id="{{.name}}-error"><span class="sr-only">Error: </span>{{.error}}</p>{{end}}
+</div>
+{{end}}
