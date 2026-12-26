@@ -117,6 +117,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			"request body failed validation", map[string]any{"fields": fields})
 		return
 	}
+	// the login window is keyed by client IP plus email, so one account
+	// being hammered from one address is capped without touching any
+	// other login (DECISIONS 80)
+	if !s.rateLimitLogin(w, r, req.Email) {
+		return
+	}
 
 	result, err := s.authService.Login(r.Context(), req.Email, req.Password)
 	switch {

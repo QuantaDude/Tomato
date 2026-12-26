@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -283,5 +284,56 @@ func TestLoadParsesDispatchSettings(t *testing.T) {
 	t.Setenv("DISPATCH_MAX_WAIT", "-5m")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "DISPATCH_MAX_WAIT") {
 		t.Fatalf("negative max wait error = %v, want a DISPATCH_MAX_WAIT error", err)
+	}
+}
+
+func TestLoadParsesRateLimitSettings(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if !cfg.RateLimitEnabled || cfg.RateRiderPerSec != 30 || cfg.RateUserPerSec != 20 ||
+		cfg.RateSupportPerMin != 20 || cfg.RateLoginPerMin != 30 || cfg.RateRegisterPerMin != 30 {
+		t.Fatalf("defaults = %v, want limiting on with the generous windows", cfg)
+	}
+	if cfg.TrustedProxies != nil {
+		t.Fatalf("default TrustedProxies = %v, want none", cfg.TrustedProxies)
+	}
+
+	t.Setenv("RATE_LIMIT_ENABLED", "false")
+	t.Setenv("RATE_LIMIT_RIDER_PER_SEC", "10")
+	t.Setenv("RATE_LIMIT_USER_PER_SEC", "5")
+	t.Setenv("RATE_LIMIT_SUPPORT_PER_MIN", "12")
+	t.Setenv("RATE_LIMIT_LOGIN_PER_MIN", "10")
+	t.Setenv("RATE_LIMIT_REGISTER_PER_MIN", "8")
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.7, 192.168.0.0/16")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with custom knobs: %v", err)
+	}
+	if cfg.RateLimitEnabled || cfg.RateRiderPerSec != 10 || cfg.RateUserPerSec != 5 ||
+		cfg.RateSupportPerMin != 12 || cfg.RateLoginPerMin != 10 || cfg.RateRegisterPerMin != 8 {
+		t.Fatalf("custom knobs = %+v", cfg)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.7/32"), netip.MustParsePrefix("192.168.0.0/16")}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0] != want[0] || cfg.TrustedProxies[1] != want[1] {
+		t.Fatalf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+
+	t.Setenv("RATE_LIMIT_RIDER_PER_SEC", "soon")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_RIDER_PER_SEC") {
+		t.Fatalf("non-integer limit error = %v, want a RATE_LIMIT_RIDER_PER_SEC error", err)
+	}
+	t.Setenv("RATE_LIMIT_RIDER_PER_SEC", "-1")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_RIDER_PER_SEC") {
+		t.Fatalf("negative limit error = %v, want a RATE_LIMIT_RIDER_PER_SEC error", err)
+	}
+	t.Setenv("RATE_LIMIT_RIDER_PER_SEC", "")
+	t.Setenv("TRUSTED_PROXIES", "not-an-ip")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
+		t.Fatalf("bad proxy entry error = %v, want a TRUSTED_PROXIES error", err)
 	}
 }

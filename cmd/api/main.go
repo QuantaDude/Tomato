@@ -141,7 +141,17 @@ func main() {
 		WebhookSecret: []byte(cfg.WebhookSecret),
 		// the browser origins the deployed front-ends run on
 		AllowedOrigins: cfg.CORSAllowedOrigins,
-		Logger:         logger,
+		// the Step 9 Redis counters, on by default (section 12)
+		RateLimits: httpapi.RateLimits{
+			Enabled:        cfg.RateLimitEnabled,
+			RiderPerSec:    cfg.RateRiderPerSec,
+			UserPerSec:     cfg.RateUserPerSec,
+			SupportPerMin:  cfg.RateSupportPerMin,
+			LoginPerMin:    cfg.RateLoginPerMin,
+			RegisterPerMin: cfg.RateRegisterPerMin,
+			TrustedProxies: cfg.TrustedProxies,
+		},
+		Logger: logger,
 	})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

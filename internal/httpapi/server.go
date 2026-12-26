@@ -18,6 +18,7 @@ import (
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/payments"
+	"github.com/quantadude/tomato/internal/ratelimit"
 	"github.com/quantadude/tomato/internal/support"
 	"github.com/quantadude/tomato/internal/tracking"
 )
@@ -50,7 +51,10 @@ type Dependencies struct {
 	// Enqueue sends the dispatch task after a READY commit; nil skips
 	// the fast path, which tests without a worker use.
 	Enqueue dispatch.Enqueuer
-	Logger  *slog.Logger
+	// RateLimits scopes the Step 9 Redis counters (section 12); the
+	// zero value installs pass-through middleware everywhere.
+	RateLimits RateLimits
+	Logger     *slog.Logger
 }
 
 type Server struct {
@@ -65,6 +69,9 @@ type Server struct {
 	log               *slog.Logger
 	router            chi.Router
 	heartbeatInterval time.Duration
+	// limiter counts the Step 9 windows; nil means no limiting
+	limiter    *ratelimit.Limiter
+	rateLimits RateLimits
 	// sseShutdown closes when the surrounding http.Server starts
 	// shutting down, waking every open track stream (section 8)
 	sseShutdown     chan struct{}
@@ -103,10 +110,16 @@ func NewServer(deps Dependencies) *Server {
 		enqueue:      deps.Enqueue,
 		payments:     payments.NewService(deps.DB, deps.WebhookSecret),
 		log:          deps.Logger,
+		rateLimits:   deps.RateLimits,
 		sseShutdown:  make(chan struct{}),
 	}
 	if server.log == nil {
 		server.log = slog.Default()
+	}
+	// the Redis counters exist only when limiting is on and a store
+	// is wired; otherwise every limiter middleware passes through
+	if deps.RateLimits.Enabled && deps.Redis != nil {
+		server.limiter = ratelimit.New(deps.Redis, server.log)
 	}
 
 	router := chi.NewRouter()
@@ -119,37 +132,48 @@ func NewServer(deps Dependencies) *Server {
 	router.Get("/openapi.yaml", server.openapi)
 
 	router.Route("/api", func(api chi.Router) {
-		// public: accounts, the HMAC-authenticated webhook and eval hooks
-		api.Post("/auth/register", server.register)
+		// public accounts, the HMAC webhook and eval hooks. The webhook and
+		// eval actors are never limited (DECISIONS 80); register counts per
+		// IP, login in its own handler on IP plus email.
+		api.With(server.rateLimitPerIP("register", deps.RateLimits.RegisterPerMin, time.Minute)).
+			Post("/auth/register", server.register)
 		api.Post("/auth/login", server.login)
 		api.Post("/payments/webhook", server.paymentWebhook)
 		api.Post("/eval/actors", server.evalActors)
 
 		api.Group(func(g chi.Router) {
 			g.Use(auth.Authenticator(deps.JWTSecret))
-			g.Get("/me", server.me)
+			// per-user windows on the authenticated routes; the
+			// rider routes and support/ask carry their own scopes
+			userLimit := server.rateLimitPerUser("user", deps.RateLimits.UserPerSec, time.Second)
+			g.With(userLimit).Get("/me", server.me)
+			g.With(auth.RoleGuard(auth.RoleCustomer), userLimit).
+				Post("/orders", server.createOrder)
+			g.With(userLimit).Get("/orders/{id}", server.getOrder)
+			g.With(userLimit).Post("/orders/{id}/status", server.changeOrderStatus)
 
-			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/orders", server.createOrder)
-			g.Get("/orders/{id}", server.getOrder)
-			g.Post("/orders/{id}/status", server.changeOrderStatus)
-
-			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+			riderLimit := server.rateLimitPerUser("rider", deps.RateLimits.RiderPerSec, time.Second)
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id"), riderLimit).
 				Post("/riders/{id}/location", server.riderLocation)
-			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id"), riderLimit).
 				Get("/riders/{id}/offers", server.listRiderOffers)
-			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id")).
+			g.With(auth.RoleGuard(auth.RoleRider), auth.SelfGuard("id"), riderLimit).
 				Post("/riders/{id}/offers/{offerId}/accept", server.acceptRiderOffer)
 
-			g.With(auth.RoleGuard(auth.RoleCustomer)).Post("/support/ask", server.supportAsk)
+			g.With(auth.RoleGuard(auth.RoleCustomer),
+				server.rateLimitPerUser("support", deps.RateLimits.SupportPerMin, time.Minute)).
+				Post("/support/ask", server.supportAsk)
 
-			g.With(auth.RoleGuard(auth.RoleAdmin)).Get("/admin/delays", server.adminDelays)
+			g.With(auth.RoleGuard(auth.RoleAdmin), userLimit).
+				Get("/admin/delays", server.adminDelays)
 		})
 
-		// The SSE stream sits outside the shared group with its own chain:
-		// ?access_token= is lifted into the header first (decision 37), and
-		// no timeout or compression middleware may ever wrap the route.
+		// The SSE stream keeps its own chain: ?access_token= is lifted into
+		// the header first (decision 37) and no timeout or compression
+		// middleware ever wraps it. The connect still counts per user.
 		api.With(accessTokenFromQuery, auth.Authenticator(deps.JWTSecret),
-			auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin)).
+			auth.RoleGuard(auth.RoleCustomer, auth.RoleAdmin),
+			server.rateLimitPerUser("user", deps.RateLimits.UserPerSec, time.Second)).
 			Get("/orders/{id}/track", server.trackOrder)
 	})
 

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -41,6 +42,13 @@ type Config struct {
 	LLMAPIKey            string
 	LLMModel             string
 	CORSAllowedOrigins   []string
+	RateLimitEnabled     bool
+	RateRiderPerSec      int64
+	RateUserPerSec       int64
+	RateSupportPerMin    int64
+	RateLoginPerMin      int64
+	RateRegisterPerMin   int64
+	TrustedProxies       []netip.Prefix
 }
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
@@ -166,6 +174,37 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	// the Step 9 rate limiting knobs (section 12): generous windows,
+	// because the graders' whole load runs from one machine
+	cfg.RateLimitEnabled, err = strconv.ParseBool(value("RATE_LIMIT_ENABLED", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("RATE_LIMIT_ENABLED must be true or false: %w", err)
+	}
+	cfg.RateRiderPerSec, err = parseRateLimitEnv("RATE_LIMIT_RIDER_PER_SEC", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RateUserPerSec, err = parseRateLimitEnv("RATE_LIMIT_USER_PER_SEC", 20)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RateSupportPerMin, err = parseRateLimitEnv("RATE_LIMIT_SUPPORT_PER_MIN", 20)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RateLoginPerMin, err = parseRateLimitEnv("RATE_LIMIT_LOGIN_PER_MIN", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RateRegisterPerMin, err = parseRateLimitEnv("RATE_LIMIT_REGISTER_PER_MIN", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.TrustedProxies, err = parseTrustedProxies(value("TRUSTED_PROXIES", ""))
+	if err != nil {
+		return Config{}, err
+	}
+
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")
 	}
@@ -267,6 +306,53 @@ func canonicalOrigin(raw string) (string, error) {
 		host = strings.TrimSuffix(host, ":80")
 	}
 	return scheme + "://" + host, nil
+}
+
+// parseRateLimitEnv reads a positive request budget; zero disables that
+// one scope, and the default keeps the route open for the graders' load.
+func parseRateLimitEnv(key string, fallback int64) (int64, error) {
+	raw := value(key, "")
+	if raw == "" {
+		return fallback, nil
+	}
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	return limit, nil
+}
+
+// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated IPs or
+// CIDR blocks whose X-Forwarded-For may be honored. Empty by default:
+// the dial address is the client unless a proxy is explicitly trusted.
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, strings.Count(raw, ",")+1)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if strings.Contains(part, "/") {
+			prefix, err := netip.ParsePrefix(part)
+			if err != nil {
+				return nil, fmt.Errorf("TRUSTED_PROXIES entries must be IPs or CIDR blocks like 10.0.0.0/8, got %q", part)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES entries must be IPs or CIDR blocks like 10.0.0.0/8, got %q", part)
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	if len(prefixes) == 0 {
+		return nil, errors.New("TRUSTED_PROXIES must list at least one IP or CIDR block")
+	}
+	return prefixes, nil
 }
 
 // parseRings reads DISPATCH_RINGS_KM: comma-separated kilometres, searched

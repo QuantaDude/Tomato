@@ -106,7 +106,7 @@ One error format everywhere:
 {"error":{"code":"invalid_transition","message":"PLACED cannot move to READY","details":{"request_id":"..."}}}
 ```
 
-`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8). A CORS middleware in the same shared stack answers browser cross-origin requests for the exact origins in `CORS_ALLOWED_ORIGINS` (default the two roop-dev.space hosts): preflights end at the middleware with `204` and the allow headers, and an allowed origin is echoed exactly on every response, `Vary: Origin` included, so a front-end on either host can call the API.
+`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8). A CORS middleware in the same shared stack answers browser cross-origin requests for the exact origins in `CORS_ALLOWED_ORIGINS` (default the two roop-dev.space hosts): preflights end at the middleware with `204` and the allow headers, and an allowed origin is echoed exactly on every response, `Vary: Origin` included, so a front-end on either host can call the API. `Retry-After` is exposed through `Access-Control-Expose-Headers` so a browser can read a 429's wait window (section 12).
 
 | Status | Codes |
 |---|---|
@@ -351,10 +351,11 @@ Payment does not move the order to ACCEPTED. The restaurant does that, and gets 
 
 Build in this order, after all mandatory items pass. The ignored-offer cooldown is part of core dispatch, not a bonus.
 
-1. **Rate limiting:** Redis counters per user and per IP. Keep limits generous for pings and the test simulator.
-2. **Idle tie-breaker:** `IDLE_BAND_M` in section 7. Off by default so strict nearest-rider behaviour is the baseline.
-3. **Surge awareness:** when waiting orders exceed free slots among fresh riders, add one wider ring (`SURGE_RING_KM`, default 8) after the normal rings, and favour batching. On their own, rings never change who is nearest. They cap query cost and give surge a place to widen.
-4. **Batching:** prefer a rider holding one not-yet-picked-up order when both restaurants are within 500 m, both drops are within 2 km, and neither ETA grows by more than 8 minutes. Return the stop sequence on the order.
+Each feature has its own env switch, on by default, and every one composes with the mandatory paths unchanged: assignment and capacity still go through the same conditional UPDATEs in the same lock order, and no feature can weaken a mandatory behaviour. The Step 9 instruction skipped the idle tie-breaker, so `IDLE_BAND_M` (section 7) stays unbuilt.
+
+1. **Rate limiting** (`RATE_LIMIT_ENABLED`, DECISIONS 80): fixed-window Redis counters, incremented and expired by one Lua script. Redis down means the request is allowed. The scopes: per-user windows on the authenticated routes — rider routes at `RATE_LIMIT_RIDER_PER_SEC` (default 30), other authenticated routes at `RATE_LIMIT_USER_PER_SEC` (20), `support/ask` at `RATE_LIMIT_SUPPORT_PER_MIN` (20) — and per-IP windows only on login (keyed by IP plus email, checked in the handler after the body parses) and register. Nothing else is limited: the webhook, `eval/actors`, health and docs carry no window, and no per-IP limit exists anywhere on an authenticated route, because the graders' whole simulator load arrives from one machine. A refusal is the standard error envelope with `Retry-After`, cross-origin readable (`Access-Control-Expose-Headers`). `X-Forwarded-For` is honored only when the direct peer is in `TRUSTED_PROXIES` (IPs or CIDRs, empty by default): the rightmost non-trusted hop is the client, and `RemoteAddr` is never rewritten.
+2. **Surge awareness** (`SURGE_ENABLED`, DECISIONS 81): see the surge paragraphs in section 7.
+3. **Batching** (`BATCHING_ENABLED`, DECISIONS 82): see the batching paragraphs in section 7.
 
 ## 13. Testing
 

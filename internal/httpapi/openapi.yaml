@@ -66,6 +66,7 @@ paths:
                   role: { type: string, enum: [customer, restaurant, rider] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '409': { $ref: '#/components/responses/EmailTaken' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/auth/login:
     post:
       security: []
@@ -94,6 +95,7 @@ paths:
                   role: { type: string, enum: [customer, restaurant, rider, admin] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/me:
     get:
       summary: Identity of the token's subject
@@ -138,6 +140,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/KeyReused' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/orders/{id}/status:
     post:
       summary: Transition an order through its state machine
@@ -165,6 +168,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '409':
           description: Illegal transition (invalid_transition) or unpaid order (payment_required)
           content:
@@ -185,6 +189,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/orders/{id}/track:
     get:
       summary: Subscribe to live order updates using Server-Sent Events
@@ -235,6 +240,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
@@ -260,6 +266,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
@@ -305,6 +312,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a dispatch offer
@@ -329,6 +337,7 @@ paths:
         '404': { description: No such offer for this rider }
         '409': { description: The order can no longer be assigned }
         '410': { description: The offer expired }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/payments/webhook:
     post:
       security: []
@@ -426,6 +435,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '404': { description: The named order does not exist }
   /api/admin/delays:
     get:
@@ -444,6 +454,7 @@ paths:
               schema: { $ref: '#/components/schemas/DelayListing' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/eval/actors:
     post:
       security: []
@@ -541,6 +552,18 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     NotImplemented:
       description: The route exists but its milestone is not implemented yet
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: >
+        The caller spent its window (section 12): fixed-window Redis
+        counters per user on the authenticated routes, per IP on login
+        and register only. The envelope's code is rate_limited.
+      headers:
+        Retry-After:
+          description: Seconds until the window resets
+          schema: { type: integer, minimum: 1 }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

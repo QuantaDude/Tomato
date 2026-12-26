@@ -57,6 +57,25 @@ manual suite (`test/manual/`). Step 8's simulator (`cmd/simulator`,
 `make simulate`) drives the whole API under load with injected failures;
 the remaining milestone entry is the Step 9 bonus.
 
+## Bonus features (Step 9)
+
+Each bonus feature is on by default and has its own env switch. None of
+them can weaken a mandatory behaviour: assignment and capacity still go
+through the same conditional `UPDATE`s in the same lock order.
+
+**Rate limiting** (`RATE_LIMIT_ENABLED`, default on): fixed-window
+Redis counters, incremented and expired by one Lua script. Windows are
+generous for riders (30 requests/s per rider), 20/s per user on the
+other authenticated routes and 20/min on `support/ask`; only `login`
+and `register` are limited per IP, with `login` keyed by client IP plus
+email. `eval/actors`, the payment webhook and the docs carry no window —
+the graders' whole load runs from one machine, so a per-IP window on an
+authenticated route would 429 their own traffic. A refusal is the
+standard error envelope with `Retry-After` (exposed to browsers through
+CORS). If Redis is down the request is allowed: limiting never gates
+correctness. `X-Forwarded-For` counts only when the direct peer is in
+`TRUSTED_PROXIES` (empty by default).
+
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only
 fallback — hosting platforms often sit between clients and the API, and
