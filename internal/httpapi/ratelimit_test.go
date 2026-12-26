@@ -1,17 +1,22 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/platform/postgres"
 )
 
 // newRateLimitServer builds a unit server with the limiter wired to a
@@ -297,4 +302,146 @@ func mustPrefix(cidr string) netip.Prefix {
 
 func newUUIDString() string {
 	return uuid.NewString()
+}
+
+// TestLoginLimitKeyIgnoresEmailCase (DECISIONS 90): the login window
+// folds the email to lowercase exactly as Login does, so hammering one
+// account through case variants still spends the one budget.
+func TestLoginLimitKeyIgnoresEmailCase(t *testing.T) {
+	t.Parallel()
+	server, _ := newRateLimitServer(t, RateLimits{
+		Enabled:     true,
+		LoginPerMin: 2,
+	})
+
+	// two attempts spell the address differently; both are inside the
+	// window, so neither may be refused
+	first := doJSON(t, server, http.MethodPost, "/api/auth/login", "",
+		`{"email":"Hammered@Limit.Test","password":"password123"}`)
+	second := doJSON(t, server, http.MethodPost, "/api/auth/login", "",
+		`{"email":"hammered@limit.test","password":"password123"}`)
+	if first.Code == http.StatusTooManyRequests || second.Code == http.StatusTooManyRequests {
+		t.Fatalf("first two mixed-case attempts = %d/%d, want no 429", first.Code, second.Code)
+	}
+
+	// a third spelling is the same account's budget: it must be spent
+	third := doJSON(t, server, http.MethodPost, "/api/auth/login", "",
+		`{"email":"HAMMERED@LIMIT.TEST","password":"password123"}`)
+	if third.Code != http.StatusTooManyRequests {
+		t.Fatalf("third mixed-case login = %d, want 429: case variants share the one window", third.Code)
+	}
+
+	// another account from the same machine keeps its own budget
+	other := doJSON(t, server, http.MethodPost, "/api/auth/login", "",
+		`{"email":"spared-again@limit.test","password":"password123"}`)
+	if other.Code == http.StatusTooManyRequests {
+		t.Fatal("a different email spent the first email's login budget")
+	}
+}
+
+// TestFiftyConcurrentCreatesWithOneKeyGetNo429 (DECISIONS 90): the
+// documented per-user window (100/s) must let one customer's whole
+// idempotent create burst through — 50 concurrent creates with one key
+// answer 201/200, never 429, and all name one order.
+func TestFiftyConcurrentCreatesWithOneKeyGetNo429(t *testing.T) {
+	t.Parallel()
+	databaseURL := os.Getenv("TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping database test")
+	}
+	addr := firstSetEnv("TEST_HTTPAPI_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_ADDR not set; skipping rate limit test")
+	}
+	client := goredis.NewClient(&goredis.Options{Addr: addr, DB: 9})
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		t.Skipf("Redis at %s is unavailable; skipping: %v", addr, err)
+	}
+	if err := client.FlushDB(context.Background()).Err(); err != nil {
+		t.Fatalf("flush rate-limit test Redis db 9: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	pool, err := postgres.Open(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	provisioner := auth.NewService(pool, []byte(unitTestSecret), auth.Defaults{
+		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	actors, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
+		Riders: 1, Restaurants: 1, Customers: 1, Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
+	})
+	if err != nil {
+		t.Fatalf("provision actors: %v", err)
+	}
+	server := NewServer(Dependencies{
+		DB:        pool,
+		JWTSecret: []byte(unitTestSecret),
+		Redis:     client,
+		Defaults:  auth.Defaults{Lat: 28.6139, Lng: 77.209, RiderCapacity: 2},
+		// the documented defaults: the burst must fit the window
+		RateLimits: RateLimits{Enabled: true, UserPerSec: 100, RiderPerSec: 100},
+	})
+
+	body := fmt.Sprintf(`{"restaurant_id":"%s","items":[{"name":"Biryani","qty":1,"price":250.00}]}`,
+		actors.Restaurants[0].ID)
+	key := "burst-" + uuid.NewString()
+
+	const calls = 50
+	codes := make(chan int, calls)
+	ids := make(chan string, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < calls; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			request := httptest.NewRequest(http.MethodPost, "/api/orders", bytes.NewReader([]byte(body)))
+			request.Header.Set("Authorization", "Bearer "+actors.Customers[0].Token)
+			request.Header.Set("Idempotency-Key", key)
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			server.Handler().ServeHTTP(recorder, request)
+			codes <- recorder.Code
+			var order struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &order); err == nil {
+				ids <- order.ID
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+	close(ids)
+
+	refused, created := 0, 0
+	for code := range codes {
+		switch code {
+		case http.StatusCreated, http.StatusOK:
+			created++
+		case http.StatusTooManyRequests:
+			refused++
+		default:
+			t.Errorf("unexpected status %d", code)
+		}
+	}
+	if refused != 0 {
+		t.Fatalf("%d of the %d concurrent creates were refused with 429; the per-user window must fit the burst",
+			refused, calls)
+	}
+	if created != calls {
+		t.Fatalf("created = %d of %d", created, calls)
+	}
+	distinct := map[string]bool{}
+	for id := range ids {
+		distinct[id] = true
+	}
+	if len(distinct) != 1 {
+		t.Fatalf("the one idempotency key produced %d distinct orders, want 1", len(distinct))
+	}
 }

@@ -188,11 +188,11 @@ func Load() (Config, error) {
         if err != nil {
                 return Config{}, fmt.Errorf("RATE_LIMIT_ENABLED must be true or false: %w", err)
         }
-        cfg.RateRiderPerSec, err = parseRateLimitEnv("RATE_LIMIT_RIDER_PER_SEC", 30)
+        cfg.RateRiderPerSec, err = parseRateLimitEnv("RATE_LIMIT_RIDER_PER_SEC", 100)
         if err != nil {
                 return Config{}, err
         }
-        cfg.RateUserPerSec, err = parseRateLimitEnv("RATE_LIMIT_USER_PER_SEC", 20)
+        cfg.RateUserPerSec, err = parseRateLimitEnv("RATE_LIMIT_USER_PER_SEC", 100)
         if err != nil {
                 return Config{}, err
         }

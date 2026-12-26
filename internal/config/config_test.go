@@ -296,7 +296,7 @@ func TestLoadParsesRateLimitSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(): %v", err)
 	}
-	if !cfg.RateLimitEnabled || cfg.RateRiderPerSec != 30 || cfg.RateUserPerSec != 20 ||
+	if !cfg.RateLimitEnabled || cfg.RateRiderPerSec != 100 || cfg.RateUserPerSec != 100 ||
 		cfg.RateSupportPerMin != 20 || cfg.RateLoginPerMin != 30 || cfg.RateRegisterPerMin != 30 {
 		t.Fatalf("defaults = %v, want limiting on with the generous windows", cfg)
 	}

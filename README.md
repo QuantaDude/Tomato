@@ -66,8 +66,8 @@ through the same conditional `UPDATE`s in the same lock order.
 
 **Rate limiting** (`RATE_LIMIT_ENABLED`, default on): fixed-window
 Redis counters, incremented and expired by one Lua script. Windows are
-generous for riders (30 requests/s per rider), 20/s per user on the
-other authenticated routes and 20/min on `support/ask`; only `login`
+generous for riders (100 requests/s per rider) and every other
+authenticated user (100/s), with 20/min on `support/ask`; only `login`
 and `register` are limited per IP, with `login` keyed by client IP plus
 email. `eval/actors`, the payment webhook and the docs carry no window —
 the graders' whole load runs from one machine, so a per-IP window on an
