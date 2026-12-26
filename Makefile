@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker seed-dev reset-seed-dev ping-riders test race vet fmt verify tidy migrate-up migrate-down
+.PHONY: up down logs api worker seed-dev reset-seed-dev ping-riders simulate test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -30,6 +30,12 @@ reset-seed-dev:
 # testing sees a live fleet; the same opt-in guards as the seed apply.
 ping-riders:
 	SEED_DEVELOPMENT=true go run ./cmd/ping-riders
+
+# Step 8's black-box load and race test against a running API; the API
+# needs EVAL_ENABLED=true and a worker (RUN_WORKER=true). Flags and the
+# expected invariants are documented in the README's simulator section.
+simulate:
+	go run ./cmd/simulator
 
 test:
 	go test ./...
