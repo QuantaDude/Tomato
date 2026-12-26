@@ -2,6 +2,8 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,7 +212,8 @@ func TestBatchingReChecksInsideTheOfferTransaction(t *testing.T) {
 	target := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.6155, Lng: 77.2055})
 	batch := []batchCandidate{{rider: env.riders[0].ID, held: held.ID}}
 	normal := []uuid.UUID{env.riders[1].ID, env.riders[0].ID}
-	if err := env.service.offerTo(context.Background(), target.ID, batch, normal); err != nil {
+	if err := env.service.offerTo(context.Background(), target.ID, batch, normal,
+		target.DeliveryLat, target.DeliveryLng); err != nil {
 		t.Fatalf("offer with a stale pairing: %v", err)
 	}
 	offers := env.offersForOrder(t, target.ID)
@@ -228,5 +231,146 @@ func TestBatchingReChecksInsideTheOfferTransaction(t *testing.T) {
 	offers = env.offersForOrder(t, second.ID)
 	if len(offers) != 1 || offers[0].Rider != env.riders[1].ID {
 		t.Fatalf("offers = %+v, want the nearer free rider once the pairing is picked up", offers)
+	}
+}
+
+// TestBatchingHardRuleNeedsEveryHeldDropNearby: the only rider holds an
+// accepted order whose drop is 2.5 km from the new one's, so nobody
+// qualifies and the order waits with no offer at all (DECISIONS 89).
+func TestBatchingHardRuleNeedsEveryHeldDropNearby(t *testing.T) {
+	env := newBatchEnv(t, 1, DefaultBatching())
+	kitchen := env.restaurants[0]
+
+	env.pingRider(t, env.riders[0], 100)
+	held := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.205})
+	env.assignTo(t, held, env.riders[0])
+
+	// the new order's drop ~2.5 km east of the held one's: too far
+	target := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.2295})
+	if err := env.service.DispatchReady(context.Background(), target.ID.String()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if offers := env.offersForOrder(t, target.ID); len(offers) != 0 {
+		t.Fatalf("offers = %+v, want none: the held drop is too far, the order waits", offers)
+	}
+	var status string
+	var assigned *uuid.UUID
+	if err := env.pool.QueryRow(context.Background(),
+		`SELECT status, assigned_rider_id FROM orders WHERE id = $1`, target.ID).
+		Scan(&status, &assigned); err != nil {
+		t.Fatalf("reload order: %v", err)
+	}
+	if status != "READY" || assigned != nil {
+		t.Fatalf("order = %s/%v, still waiting with no rider", status, assigned)
+	}
+}
+
+// TestBatchingHardRuleCountsPendingOffers: a pending offer binds the
+// rider's route as much as an accepted order — a second order whose
+// drop is far from the pending one's waits too.
+func TestBatchingHardRuleCountsPendingOffers(t *testing.T) {
+	env := newBatchEnv(t, 1, DefaultBatching())
+	kitchen := env.restaurants[0]
+
+	env.pingRider(t, env.riders[0], 100)
+	first := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.205})
+	// dispatched but never accepted: the offer stays PENDING
+	if err := env.service.DispatchReady(context.Background(), first.ID.String()); err != nil {
+		t.Fatalf("dispatch the first: %v", err)
+	}
+	if offers := env.offersForOrder(t, first.ID); len(offers) != 1 {
+		t.Fatalf("first offers = %+v, want the pending one", offers)
+	}
+
+	// the second order's drop ~2.5 km east of the first one's
+	target := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.2295})
+	if err := env.service.DispatchReady(context.Background(), target.ID.String()); err != nil {
+		t.Fatalf("dispatch the second: %v", err)
+	}
+	if offers := env.offersForOrder(t, target.ID); len(offers) != 0 {
+		t.Fatalf("offers = %+v, want none: the pending offer's drop binds the rider too", offers)
+	}
+}
+
+// TestBatchingHardRuleRaceTwoFarOrdersOneIdleRider: two orders whose
+// drops are 2.5 km apart dispatch at once to the only idle rider —
+// exactly one offer may exist, and the other order waits.
+func TestBatchingHardRuleRaceTwoFarOrdersOneIdleRider(t *testing.T) {
+	for round := 0; round < 3; round++ {
+		env := newBatchEnv(t, 1, DefaultBatching())
+		kitchen := env.restaurants[0]
+		env.pingRider(t, env.riders[0], 100)
+
+		east := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.222})
+		west := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.197})
+
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, order := range []uuid.UUID{east.ID, west.ID} {
+			wg.Add(1)
+			go func(orderID uuid.UUID) {
+				defer wg.Done()
+				<-start
+				if err := env.service.DispatchReady(context.Background(), orderID.String()); err != nil {
+					errs <- fmt.Errorf("round %d order %s: %w", round, orderID, err)
+				}
+			}(order)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Error(err)
+		}
+
+		eastOffers := env.offersForOrder(t, east.ID)
+		westOffers := env.offersForOrder(t, west.ID)
+		if len(eastOffers)+len(westOffers) != 1 {
+			t.Fatalf("round %d: east %d + west %d offers, want exactly one total",
+				round, len(eastOffers), len(westOffers))
+		}
+		offeredRider, waiting := env.riders[0].ID, east.ID
+		if len(eastOffers) == 1 {
+			offeredRider = eastOffers[0].Rider
+		} else {
+			offeredRider, waiting = westOffers[0].Rider, west.ID
+		}
+		if offeredRider != env.riders[0].ID {
+			t.Fatalf("round %d: offer went to %s, want the only rider", round, offeredRider)
+		}
+		var status string
+		var assigned *uuid.UUID
+		if err := env.pool.QueryRow(context.Background(),
+			`SELECT status, assigned_rider_id FROM orders WHERE id = $1`, waiting).
+			Scan(&status, &assigned); err != nil {
+			t.Fatalf("round %d reload the waiting order: %v", round, err)
+		}
+		if status != "READY" || assigned != nil {
+			t.Fatalf("round %d: the waiting order = %s/%v, want READY with no rider",
+				round, status, assigned)
+		}
+	}
+}
+
+// TestBatchingHardRuleFollowsTheSwitch: with batching off the hard rule
+// is off too — the rider holding an order may be offered the next one
+// whatever the drops, exactly today's behaviour.
+func TestBatchingHardRuleFollowsTheSwitch(t *testing.T) {
+	env := newBatchEnv(t, 1, Batching{Enabled: false,
+		RestaurantM: 500, DropM: 2000, ETAMax: 8 * time.Minute})
+	kitchen := env.restaurants[0]
+
+	env.pingRider(t, env.riders[0], 100)
+	held := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.205})
+	env.assignTo(t, held, env.riders[0])
+
+	target := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.2295})
+	if err := env.service.DispatchReady(context.Background(), target.ID.String()); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	offers := env.offersForOrder(t, target.ID)
+	if len(offers) != 1 || offers[0].Rider != env.riders[0].ID {
+		t.Fatalf("offers = %+v, want the holding rider: batching off keeps today's rule", offers)
 	}
 }

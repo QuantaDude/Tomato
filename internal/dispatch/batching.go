@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,14 +166,99 @@ func seqOrNow(at *time.Time, now time.Time) time.Time {
 	return now
 }
 
-// stillHeldReady re-reads the pairing order's row under the offer
-// transaction's lock: picked up or cancelled meanwhile kills the
-// preference; the rider stays a plain candidate. (No deadlock.)
+// gateByHeldDrops builds the batching hard rule's gate (DECISIONS 89):
+// a rider who already holds any order — assigned and undelivered, or
+// behind a pending offer — may take this one only within DropM of
+// every drop they hold; idle riders are untouched. The rider rows
+// lock first in ascending id order, then the drops are read in a
+// separate statement, so the check-and-reserve pair is atomic per
+// rider and no two dispatches deadlock across candidates.
+func (s *Service) gateByHeldDrops(ctx context.Context, tx pgx.Tx,
+	candidates []uuid.UUID, dropLat, dropLng float64) (func(uuid.UUID) bool, error) {
+	if len(candidates) == 0 {
+		return func(uuid.UUID) bool { return true }, nil
+	}
+	rows, err := tx.Query(ctx, `
+                SELECT id FROM riders WHERE id = ANY($1) ORDER BY id FOR UPDATE`,
+		candidates)
+	if err != nil {
+		return nil, fmt.Errorf("lock candidate riders: %w", err)
+	}
+	if _, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID]); err != nil {
+		return nil, fmt.Errorf("collect locked riders: %w", err)
+	}
+	drops, err := heldDrops(ctx, tx, candidates)
+	if err != nil {
+		return nil, err
+	}
+	gate := make(map[uuid.UUID]bool, len(candidates))
+	for _, rider := range candidates {
+		gate[rider] = s.dropsWithinBatching(drops[rider], dropLat, dropLng)
+	}
+	return func(rider uuid.UUID) bool { return gate[rider] }, nil
+}
+
+// heldDrops reads every candidate's owed drops in one statement after
+// the rider rows are locked: assigned orders not yet delivered or
+// cancelled, plus the orders behind pending offers. No order row is
+// locked while reading (DECISIONS 89).
+func heldDrops(ctx context.Context, tx pgx.Tx, candidates []uuid.UUID) (map[uuid.UUID][]heldDrop, error) {
+	rows, err := tx.Query(ctx, `
+                SELECT o.assigned_rider_id, o.delivery_lat, o.delivery_lng
+                  FROM orders o
+                 WHERE o.assigned_rider_id = ANY($1)
+                   AND o.status IN ('READY', 'PICKED_UP')
+                 UNION ALL
+                SELECT of.rider_id, o.delivery_lat, o.delivery_lng
+                  FROM offers of
+                  JOIN orders o ON o.id = of.order_id
+                 WHERE of.rider_id = ANY($1) AND of.status = 'PENDING'`,
+		candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read held drops: %w", err)
+	}
+	type dropRow struct {
+		Rider    uuid.UUID
+		Lat, Lng float64
+	}
+	scanned, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dropRow, error) {
+		var r dropRow
+		return r, row.Scan(&r.Rider, &r.Lat, &r.Lng)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("collect held drops: %w", err)
+	}
+	drops := make(map[uuid.UUID][]heldDrop, len(scanned))
+	for _, r := range scanned {
+		drops[r.Rider] = append(drops[r.Rider], heldDrop{lat: r.Lat, lng: r.Lng})
+	}
+	return drops, nil
+}
+
+// heldDrop is one drop a rider still owes.
+type heldDrop struct{ lat, lng float64 }
+
+// dropsWithinBatching applies the hard rule's one threshold: every
+// held drop must sit within DropM of the new order's drop.
+func (s *Service) dropsWithinBatching(drops []heldDrop, dropLat, dropLng float64) bool {
+	for _, d := range drops {
+		if geo.DistanceM(d.lat, d.lng, dropLat, dropLng) > s.settings.Batching.DropM {
+			return false
+		}
+	}
+	return true
+}
+
+// stillHeldReady re-reads the pairing order's row inside the offer
+// transaction WITHOUT locking it: picked up or cancelled meanwhile
+// kills the preference, and the rider stays a plain candidate. A
+// second order lock under this order's own lock could deadlock, so
+// the read is plain (DECISIONS 89).
 func stillHeldReady(ctx context.Context, tx pgx.Tx, orderID, riderID uuid.UUID) bool {
 	var status string
 	var assigned *uuid.UUID
 	err := tx.QueryRow(ctx, `
-                SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
+                SELECT status, assigned_rider_id FROM orders WHERE id = $1`,
 		orderID).Scan(&status, &assigned)
 	if err != nil {
 		return false

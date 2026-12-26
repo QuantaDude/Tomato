@@ -170,7 +170,7 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 		return nil
 	}
 	batch, normal := s.orderCandidates(ctx, candidates, restLat, restLng, dropLat, dropLng)
-	return s.offerTo(ctx, id, batch, normal)
+	return s.offerTo(ctx, id, batch, normal, dropLat, dropLng)
 }
 
 // candidates runs the section 7 ring scan over the given rings — the
@@ -265,9 +265,12 @@ func (s *Service) SurgeAt(ctx context.Context, lat, lng float64) (surge.State, e
 
 // offerTo reserves a slot on the first qualifying candidate and
 // inserts the pending offer under the order row lock, so two
-// dispatchers never offer one order to two riders.
+// dispatchers never offer one order to two riders. The batching hard
+// rule (DECISIONS 89) gates riders who already hold an order: their
+// rider row locks first, in ascending id order, and the held drops
+// are read in a separate statement afterwards.
 func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
-	batch []batchCandidate, candidates []uuid.UUID) error {
+	batch []batchCandidate, candidates []uuid.UUID, dropLat, dropLng float64) error {
 	var offerID uuid.UUID
 	err := postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
 		var status string
@@ -295,6 +298,19 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
 			return nil
 		}
 
+		// the hard rule runs with batching on only: rider rows
+		// lock in one ascending-id statement, then the held
+		// drops are read unlocked — never a second order lock
+		batchingOn := s.settings.Batching.Enabled
+		gate := func(uuid.UUID) bool { return true }
+		if batchingOn {
+			held, err := s.gateByHeldDrops(ctx, tx, candidates, dropLat, dropLng)
+			if err != nil {
+				return err
+			}
+			gate = held
+		}
+
 		insertOffer := func(riderID uuid.UUID) (bool, error) {
 			tag, err := tx.Exec(ctx, reserveSQL, riderID)
 			if err != nil {
@@ -314,6 +330,9 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
 			return true, nil
 		}
 		for _, candidate := range batch {
+			if !gate(candidate.rider) {
+				continue
+			}
 			// re-check inside the transaction: the first order may
 			// have been picked up since the candidates were built
 			if !stillHeldReady(ctx, tx, candidate.held, candidate.rider) {
@@ -326,6 +345,9 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
 			}
 		}
 		for _, riderID := range candidates {
+			if !gate(riderID) {
+				continue
+			}
 			if offered, err := insertOffer(riderID); err != nil {
 				return err
 			} else if offered {
