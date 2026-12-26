@@ -94,7 +94,7 @@ func (e *engine) followStream(ctx context.Context, handle *orderHandle) {
 			if (event == "status" || event == "snapshot") &&
 				(core.Status == "DELIVERED" || core.Status == "CANCELLED") {
 				terminal = true
-				handle.terminalSeen = true
+				handle.terminalSeen.Store(true)
 			}
 		}
 		event = ""
@@ -120,15 +120,22 @@ func (e *engine) followStream(ctx context.Context, handle *orderHandle) {
 	}
 	dispatch()
 	readErr := scanner.Err()
-	switch {
-	case readErr != nil && ctx.Err() == nil:
+	if readErr != nil && ctx.Err() == nil {
 		e.tracker.UnexpectedStatus("sse_failed",
 			fmt.Sprintf("order %s: track stream read failed: %v", handle.id, readErr))
-	case readErr == nil && !terminal:
-		// a clean EOF without a terminal status means the stream broke
-		e.tracker.UnexpectedStatus("sse_ended_early",
-			fmt.Sprintf("order %s: track stream closed before DELIVERED", handle.id))
-	case terminal && ctx.Err() != nil:
+	}
+	// a followed stream that never delivers a terminal status is a
+	// violation, whatever ended it — the stream broke, or the run
+	// closed it while it sat open with no DELIVERED or CANCELLED
+	if !terminal {
+		cause := "closed without one"
+		if ctx.Err() != nil {
+			cause = "still open when the run ended"
+		}
+		e.tracker.UnexpectedStatus("sse_no_terminal",
+			fmt.Sprintf("order %s: track stream never sent DELIVERED or CANCELLED: %s",
+				handle.id, cause))
+	} else if ctx.Err() != nil {
 		// delivered, yet the stream only stopped because of the cancel
 		e.tracker.UnexpectedStatus("sse_not_closed",
 			fmt.Sprintf("order %s: stream stayed open after DELIVERED", handle.id))

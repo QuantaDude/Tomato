@@ -5,22 +5,25 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
+	"sync"
 	"time"
 )
 
-// sweepTimeout bounds the final per-order GET sweep.
-const sweepTimeout = 60 * time.Second
-
-// goroutineLeakTolerance absorbs runtime internals between the start
-// and end counts; every simulator goroutine joins before the check.
-const goroutineLeakTolerance = 5
+// Sweep defaults: the final re-read runs concurrently so hundreds of
+// orders fit inside the window, and the goroutine check settles first.
+const (
+	defaultSweepWindow    = 60 * time.Second
+	defaultSettleDelay    = 1500 * time.Millisecond
+	sweepWorkers          = 16
+	defaultGoroutineSlack = 5
+)
 
 // finalChecks sweeps every order over the API, runs the database
 // checks, and renders the report. The answer is the exit code.
 func (e *engine) finalChecks() int {
-	created, paid, assigned, delivered, stuck, latencies := e.tracker.Finalize()
+	created, paid, assigned, delivered, stuck, latencies := e.tracker.Finalize(e.cfg.Orders)
 
-	sweepCtx, sweepCancel := context.WithTimeout(context.Background(), sweepTimeout)
+	sweepCtx, sweepCancel := context.WithTimeout(context.Background(), e.sweepWindow)
 	e.sweepOrders(sweepCtx)
 	sweepCancel()
 
@@ -33,25 +36,29 @@ func (e *engine) finalChecks() int {
 				fmt.Sprintf("%d responses answered %d", split.expected+split.unexpected, status))
 		}
 	}
+	if transportFailures > 0 {
+		e.tracker.UnexpectedStatus("transport_failure",
+			fmt.Sprintf("%d requests never got a response", transportFailures))
+	}
 
 	// idle transport conns hold goroutines until they are closed: drop
 	// them so the count says leaks, not connection pooling
 	e.client.CloseIdleConnections()
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(e.settleDelay)
 	after := runtime.NumGoroutine()
-	if after > e.goroutinesBefore+goroutineLeakTolerance {
+	if after > e.goroutinesBefore+e.goroutineSlack {
 		e.tracker.UnexpectedStatus("goroutine_leak",
 			fmt.Sprintf("goroutines grew from %d to %d", e.goroutinesBefore, after))
 	}
 
 	violations := e.tracker.Violations()
-	offersAccepted, offersIgnored, offersLate := e.tracker.OfferCounts()
+	offersAccepted, offersIgnored, offersLate410, offersExpired := e.tracker.OfferCounts()
 	followed, followedClosed := e.followerCounts()
 
 	fmt.Fprintf(e.out, "orders: created %d, paid %d, assigned %d, delivered %d, stuck %d\n",
 		created, paid, assigned, delivered, stuck)
-	fmt.Fprintf(e.out, "offers: accepted %d, ignored %d, expired %d\n",
-		offersAccepted, offersIgnored, offersLate)
+	fmt.Fprintf(e.out, "offers: accepted %d, ignored %d, late→410 %d, expired %d\n",
+		offersAccepted, offersIgnored, offersLate410, offersExpired)
 	fmt.Fprintf(e.out, "ready→assigned: p50 %s, p95 %s, max %s\n",
 		Percentile(latencies, 0.50), Percentile(latencies, 0.95), maxOf(latencies))
 	elapsed := time.Since(e.startedAt)
@@ -74,8 +81,9 @@ func (e *engine) finalChecks() int {
 	return 0
 }
 
-// sweepOrders re-reads every order as its customer and checks the
-// rider that got the 200 accept is the rider the order shows.
+// sweepOrders re-reads every order as its customer, concurrently, and
+// checks the rider that got the 200 accept is the rider the order
+// shows. An order the sweep never checked is itself a violation.
 func (e *engine) sweepOrders(ctx context.Context) {
 	e.ordersMu.Lock()
 	handles := make([]*orderHandle, 0, len(e.orders))
@@ -84,30 +92,68 @@ func (e *engine) sweepOrders(ctx context.Context) {
 	}
 	e.ordersMu.Unlock()
 	sort.Slice(handles, func(i, j int) bool { return handles[i].index < handles[j].index })
-	for _, handle := range handles {
-		order, code, err := e.client.GetOrder(ctx, handle.customerToken, handle.id)
-		if err != nil || code != 200 {
-			if ctx.Err() == nil && code != 0 {
-				e.tracker.UnexpectedStatus("unexpected_status",
-					fmt.Sprintf("final read of order %s answered %d, want 200", handle.id, code))
+
+	jobs := make(chan *orderHandle)
+	var wg sync.WaitGroup
+	for range sweepWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for handle := range jobs {
+				e.sweepOne(ctx, handle)
 			}
-			continue
+		}()
+	}
+	for _, handle := range handles {
+		select {
+		case jobs <- handle:
+		case <-ctx.Done():
+			// the window closed early: the loop below flags every
+			// order the sweep never reached
+			// (fall through to close and wait)
 		}
-		if order.AssignedRider == nil {
-			continue
+		if ctx.Err() != nil {
+			break
 		}
-		acceptedRider, ok := e.tracker.AcceptingRider(handle.id)
-		if !ok {
-			e.tracker.UnexpectedStatus("untracked_assignment",
-				fmt.Sprintf("order %s shows rider %s but no accept answered 200",
-					handle.id, *order.AssignedRider))
-			continue
+	}
+	close(jobs)
+	wg.Wait()
+	for _, handle := range handles {
+		if !handle.sweepDone.Load() {
+			e.tracker.UnexpectedStatus("sweep_missed",
+				fmt.Sprintf("final sweep never checked order %s", handle.id))
 		}
-		if *order.AssignedRider != acceptedRider {
-			e.tracker.UnexpectedStatus("rider_mismatch",
-				fmt.Sprintf("order %s shows rider %s but rider %s got the 200 accept",
-					handle.id, *order.AssignedRider, acceptedRider))
+	}
+}
+
+// sweepOne re-reads one order and validates the shown rider. Marking
+// sweepDone happens whether or not the read worked, so only the orders
+// the sweep never reached count as missed.
+func (e *engine) sweepOne(ctx context.Context, handle *orderHandle) {
+	defer handle.sweepDone.Store(true)
+	order, code, err := e.client.GetOrder(ctx, handle.customerToken, handle.id)
+	if err != nil || code != 200 {
+		detail := fmt.Sprintf("final read of order %s failed: %v", handle.id, err)
+		if err == nil || code != 0 {
+			detail = fmt.Sprintf("final read of order %s answered %d, want 200", handle.id, code)
 		}
+		e.tracker.UnexpectedStatus("sweep_failed", detail)
+		return
+	}
+	if order.AssignedRider == nil {
+		return
+	}
+	acceptedRider, ok := e.tracker.AcceptingRider(handle.id)
+	if !ok {
+		e.tracker.UnexpectedStatus("untracked_assignment",
+			fmt.Sprintf("order %s shows rider %s but no accept answered 200",
+				handle.id, *order.AssignedRider))
+		return
+	}
+	if *order.AssignedRider != acceptedRider {
+		e.tracker.UnexpectedStatus("rider_mismatch",
+			fmt.Sprintf("order %s shows rider %s but rider %s got the 200 accept",
+				handle.id, *order.AssignedRider, acceptedRider))
 	}
 }
 
@@ -120,7 +166,7 @@ func (e *engine) followerCounts() (followed, closed int) {
 		if handle.index < e.cfg.SSE {
 			followed++
 		}
-		if handle.terminalSeen {
+		if handle.terminalSeen.Load() {
 			closed++
 		}
 	}

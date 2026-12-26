@@ -85,16 +85,67 @@ func TestTrackerPaidNotDeliveredIsAViolation(t *testing.T) {
 	tracker.OrderCreated("order-1")
 	tracker.OrderPaid("order-1")
 
-	created, paid, _, delivered, stuck, _ := tracker.Finalize()
+	created, paid, _, delivered, stuck, _ := tracker.Finalize(1)
 	if created != 1 || paid != 1 || delivered != 0 || stuck != 1 {
 		t.Fatalf("counters = created %d paid %d delivered %d stuck %d, want 1 1 0 1",
 			created, paid, delivered, stuck)
 	}
-	if got := len(tracker.Violations()); got != 1 {
-		t.Fatalf("violations = %d, want 1", got)
+	// both the per-order rule and the counts rule fire: delivered 0
+	// of 1 expected is also orders_incomplete
+	violations := tracker.Violations()
+	if len(violations) != 2 {
+		t.Fatalf("violations = %v, want not_delivered and orders_incomplete", violations)
 	}
-	if !strings.Contains(tracker.Violations()[0].String(), "order-1") {
+	if violations[0].Kind != "not_delivered" || violations[1].Kind != "orders_incomplete" {
+		t.Fatalf("violation kinds = %q %q, want not_delivered then orders_incomplete",
+			violations[0].Kind, violations[1].Kind)
+	}
+	if !strings.Contains(violations[0].String(), "order-1") {
 		t.Fatalf("violation does not name the order")
+	}
+}
+
+// The counts must reach --orders exactly: a run cut short by --timeout
+// (orders still missing here) fails even though nothing else broke.
+func TestTrackerIncompleteOrdersFail(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.OrderCreated("order-1")
+	tracker.OrderPaid("order-1")
+	tracker.OfferAccepted("order-1", "rider-a", time.Now())
+	tracker.OrderDelivered("order-1")
+
+	created, paid, _, delivered, _, _ := tracker.Finalize(2)
+	if created != 1 || paid != 1 || delivered != 1 {
+		t.Fatalf("counters = created %d paid %d delivered %d, want all 1", created, paid, delivered)
+	}
+	violations := tracker.Violations()
+	if len(violations) != 1 || violations[0].Kind != "orders_incomplete" {
+		t.Fatalf("violations = %v, want exactly orders_incomplete", violations)
+	}
+	if !strings.Contains(violations[0].Detail, "of 2 expected") {
+		t.Fatalf("violation %q does not state the expected count", violations[0].Detail)
+	}
+}
+
+// The offer buckets: the late one counts only accepts answered 410;
+// offers that simply expired sit in their own bucket.
+func TestTrackerOfferBuckets(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.OfferSeen("offer-1")
+	tracker.OfferOutcome("offer-1", "accepted")
+	tracker.OfferSeen("offer-2")
+	tracker.OfferOutcome("offer-2", "ignored")
+	tracker.OfferSeen("offer-3")
+	tracker.OfferOutcome("offer-3", "late")
+	tracker.OfferSeen("offer-4")            // seen, never answered: expired
+	tracker.OfferOutcome("offer-1", "late") // first outcome wins
+
+	accepted, ignored, late, expired := tracker.OfferCounts()
+	if accepted != 1 || ignored != 1 || late != 1 || expired != 1 {
+		t.Fatalf("buckets = accepted %d ignored %d late %d expired %d, want 1 1 1 1",
+			accepted, ignored, late, expired)
 	}
 }
 
@@ -107,7 +158,7 @@ func TestTrackerLatenciesSortedAndPercentile(t *testing.T) {
 		tracker.OrderReady(order, base)
 		tracker.OfferAccepted(order, "rider-1", base.Add(time.Duration(i+1)*time.Second))
 	}
-	_, _, _, _, _, latencies := tracker.Finalize()
+	_, _, _, _, _, latencies := tracker.Finalize(3)
 	if len(latencies) != 3 {
 		t.Fatalf("latencies = %v, want 3 entries", latencies)
 	}

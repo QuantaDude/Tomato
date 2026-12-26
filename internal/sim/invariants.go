@@ -20,7 +20,7 @@ func (v Violation) String() string {
 
 // Tracker is the thread-safe accumulator for invariants and counters.
 // A 200 accept counts per (order, rider): the deliberate double accept
-// is one assignment. A held slot releases just before DELIVERED.
+// is one assignment; a held slot releases just before DELIVERED.
 type Tracker struct {
 	capacity int
 
@@ -32,13 +32,9 @@ type Tracker struct {
 	paid       map[string]bool
 	created    map[string]bool
 	delivered  map[string]bool
-	offers     map[string]string        // offerID -> outcome (accepted/ignored/late/expired)
+	offers     map[string]string        // offerID -> outcome ("" = seen, unresolved)
 	latencies  map[string]time.Duration // orderID -> ready to assigned
 	violations []Violation
-
-	offersAccepted int
-	offersIgnored  int
-	offersLate     int
 }
 
 func NewTracker(capacity int) *Tracker {
@@ -116,24 +112,27 @@ func (t *Tracker) HeldReleasing(riderID, orderID string) {
 	}
 }
 
+// OfferSeen seeds the offer universe: markSeen funnels every first
+// sight here, so an offer that never gets a 200 accept still lands in
+// exactly one report bucket.
+func (t *Tracker) OfferSeen(offerID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.offers[offerID]; !ok {
+		t.offers[offerID] = ""
+	}
+}
+
 // OfferOutcome records what happened to one seen offer: accepted,
-// ignored (the injected skip), late (the injected 35 s attempt) or
-// expired (anything else that never got a 200).
+// ignored (the injected skip), late (the injected 35 s attempt that
+// the API answered 410). The first real outcome wins.
 func (t *Tracker) OfferOutcome(offerID, outcome string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, seen := t.offers[offerID]; seen {
+	if prev, ok := t.offers[offerID]; ok && prev != "" {
 		return
 	}
 	t.offers[offerID] = outcome
-	switch outcome {
-	case "accepted":
-		t.offersAccepted++
-	case "ignored":
-		t.offersIgnored++
-	case "late":
-		t.offersLate++
-	}
 }
 
 // Counters the order goroutines and the report need.
@@ -175,10 +174,10 @@ func (t *Tracker) UnexpectedStatus(kind string, detail string) {
 	t.violation(kind, detail)
 }
 
-// Finalize runs the end-of-run invariants over the accumulated state
-// and returns the report counters. The paid-orders check is the
-// "reaches DELIVERED before --timeout" rule.
-func (t *Tracker) Finalize() (created, paid, assigned, delivered, stuck int, latencies []time.Duration) {
+// Finalize runs the end-of-run invariants and answers the report
+// counters. expected is --orders: created, paid and delivered must all
+// reach it — a run cut short by --timeout fails here.
+func (t *Tracker) Finalize(expected int) (created, paid, assigned, delivered, stuck int, latencies []time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	created = len(t.created)
@@ -194,6 +193,13 @@ func (t *Tracker) Finalize() (created, paid, assigned, delivered, stuck int, lat
 					orderID),
 			})
 		}
+	}
+	if created != expected || paid != expected || delivered != expected {
+		t.violations = append(t.violations, Violation{
+			Kind: "orders_incomplete",
+			Detail: fmt.Sprintf("created %d, paid %d, delivered %d of %d expected",
+				created, paid, delivered, expected),
+		})
 	}
 	// the latency is computed at finalize from both stamps, so an
 	// accept that beats the READY response's arrival still counts
@@ -211,11 +217,24 @@ func (t *Tracker) Finalize() (created, paid, assigned, delivered, stuck int, lat
 	return created, paid, assigned, delivered, stuck, latencies
 }
 
-// OfferCounts answers the accepted/ignored/expired triple.
-func (t *Tracker) OfferCounts() (accepted, ignored, late int) {
+// OfferCounts answers the four offer buckets: accepted, ignored,
+// late-answered-410, and expired (seen, but no 200 accept arrived).
+func (t *Tracker) OfferCounts() (accepted, ignored, late, expired int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.offersAccepted, t.offersIgnored, t.offersLate
+	for _, outcome := range t.offers {
+		switch outcome {
+		case "accepted":
+			accepted++
+		case "ignored":
+			ignored++
+		case "late":
+			late++
+		default:
+			expired++
+		}
+	}
+	return
 }
 
 // Percentile answers p50/p95 of the sorted latencies.

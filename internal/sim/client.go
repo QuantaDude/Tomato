@@ -71,12 +71,13 @@ type OfferView struct {
 }
 
 // Client talks to the API over one shared *http.Client. Concurrency is
-// high (100 riders poll per second), so the transport keeps at least
-// 200 idle conns per host, per the step's own instruction.
+// high (100 riders poll per second), so the transport keeps at least 200
+// idle conns per host; every non-SSE request runs under the deadline.
 type Client struct {
-	base  string
-	http  *http.Client
-	stats *Stats
+	base    string
+	http    *http.Client
+	stats   *Stats
+	timeout time.Duration
 }
 
 func NewClient(baseURL string) *Client {
@@ -86,9 +87,10 @@ func NewClient(baseURL string) *Client {
 		IdleConnTimeout:     90 * time.Second,
 	}
 	return &Client{
-		base:  strings.TrimRight(baseURL, "/"),
-		http:  &http.Client{Transport: transport},
-		stats: newStats(),
+		base:    strings.TrimRight(baseURL, "/"),
+		http:    &http.Client{Transport: transport},
+		stats:   newStats(),
+		timeout: requestTimeout,
 	}
 }
 
@@ -145,14 +147,16 @@ func (s *Stats) observe(status int, expected bool) {
 	s.mu.Unlock()
 }
 
-// do performs one JSON request and records the response. An expected
-// non-2xx is one the injected behaviours deliberately provoke.
-func (c *Client) do(ctx context.Context, method, path, token string, body []byte, expected bool) (int, []byte, http.Header, error) {
+// once performs exactly one non-SSE attempt under the per-request
+// deadline and answers the raw outcome; no counting happens here.
+func (c *Client) once(ctx context.Context, method, path, token string, body []byte, headers map[string]string) (int, []byte, http.Header, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	request, err := http.NewRequestWithContext(reqCtx, method, c.base+path, reader)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -161,6 +165,9 @@ func (c *Client) do(ctx context.Context, method, path, token string, body []byte
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
@@ -174,22 +181,39 @@ func (c *Client) do(ctx context.Context, method, path, token string, body []byte
 	if closeErr != nil {
 		return response.StatusCode, payload, response.Header, closeErr
 	}
-	c.stats.observe(response.StatusCode, expected)
 	return response.StatusCode, payload, response.Header, nil
 }
 
-// doRetry wraps do with transport-only retries for idempotent calls.
-func (c *Client) doRetry(ctx context.Context, method, path, token string, body []byte, expected bool) (int, []byte, http.Header, error) {
+// do performs one counted JSON request: a response is observed, and a
+// request that never got one is a transport failure — unless the run
+// itself is shutting down, which is not the API's doing.
+func (c *Client) do(ctx context.Context, method, path, token string, body []byte, expected bool, headers map[string]string) (int, []byte, http.Header, error) {
+	status, payload, header, err := c.once(ctx, method, path, token, body, headers)
+	if err != nil && status == 0 && ctx.Err() == nil {
+		c.stats.transportFailure()
+	}
+	if err == nil {
+		c.stats.observe(status, expected)
+	}
+	return status, payload, header, err
+}
+
+// doRetry wraps once with transport-only retries for idempotent calls:
+// only the attempt that finally got no response counts as a failure.
+func (c *Client) doRetry(ctx context.Context, method, path, token string, body []byte, expected bool, headers map[string]string) (int, []byte, http.Header, error) {
 	var status int
 	var payload []byte
 	var header http.Header
 	var err error
 	for attempt := 0; ; attempt++ {
-		status, payload, header, err = c.do(ctx, method, path, token, body, expected)
-		// retry only a request that never produced a response; a real
-		// status was already counted and is never retried
-		if err == nil || status != 0 || attempt == maxTransportRetries || ctx.Err() != nil {
-			if err != nil {
+		status, payload, header, err = c.once(ctx, method, path, token, body, headers)
+		if err == nil {
+			c.stats.observe(status, expected)
+			return status, payload, header, nil
+		}
+		// a response was received or the run is over: never retry those
+		if status != 0 || attempt == maxTransportRetries || ctx.Err() != nil {
+			if status == 0 && ctx.Err() == nil {
 				c.stats.transportFailure()
 			}
 			return status, payload, header, err
@@ -207,7 +231,7 @@ func (c *Client) CreateActors(ctx context.Context, riders, restaurants, customer
 	if err != nil {
 		return nil, 0, err
 	}
-	status, payload, _, err := c.do(ctx, http.MethodPost, "/api/eval/actors", "", body, false)
+	status, payload, _, err := c.do(ctx, http.MethodPost, "/api/eval/actors", "", body, false, nil)
 	if err != nil {
 		return nil, status, err
 	}
@@ -221,32 +245,16 @@ func (c *Client) CreateActors(ctx context.Context, riders, restaurants, customer
 // CreateOrder posts one order under an idempotency key. The second
 // return says whether the response carried the replay marker.
 func (c *Client) CreateOrder(ctx context.Context, token, key string, body []byte) (*OrderView, bool, int, error) {
-	path := "/api/orders"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(body))
+	status, payload, header, err := c.do(ctx, http.MethodPost, "/api/orders", token, body, false,
+		map[string]string{"Idempotency-Key": key})
 	if err != nil {
-		return nil, false, 0, err
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Idempotency-Key", key)
-	response, err := c.http.Do(request)
-	if err != nil {
-		return nil, false, 0, err
-	}
-	payload, readErr := io.ReadAll(response.Body)
-	closeErr := response.Body.Close()
-	c.stats.observe(response.StatusCode, false)
-	if readErr != nil {
-		return nil, false, response.StatusCode, readErr
-	}
-	if closeErr != nil {
-		return nil, false, response.StatusCode, closeErr
+		return nil, false, status, err
 	}
 	var order OrderView
 	if err := json.Unmarshal(payload, &order); err != nil {
-		return nil, false, response.StatusCode, fmt.Errorf("decode order: %w", err)
+		return nil, false, status, fmt.Errorf("decode order: %w", err)
 	}
-	return &order, response.Header.Get("Idempotent-Replayed") == "true", response.StatusCode, nil
+	return &order, header.Get("Idempotent-Replayed") == "true", status, nil
 }
 
 // SignWebhook produces the brief's X-Signature header over the exact
@@ -263,27 +271,9 @@ func SignWebhook(secret string, body []byte) string {
 // Webhook posts one signed payment event. The signature is computed by
 // the caller so a replay can resend it byte for byte.
 func (c *Client) Webhook(ctx context.Context, signature string, body []byte, expected bool) (int, []byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.base+"/api/payments/webhook", bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Signature", signature)
-	response, err := c.http.Do(request)
-	if err != nil {
-		return 0, nil, err
-	}
-	payload, readErr := io.ReadAll(response.Body)
-	closeErr := response.Body.Close()
-	c.stats.observe(response.StatusCode, expected)
-	if readErr != nil {
-		return response.StatusCode, nil, readErr
-	}
-	if closeErr != nil {
-		return response.StatusCode, payload, closeErr
-	}
-	return response.StatusCode, payload, nil
+	status, payload, _, err := c.do(ctx, http.MethodPost, "/api/payments/webhook", "", body, expected,
+		map[string]string{"X-Signature": signature})
+	return status, payload, err
 }
 
 // SetStatus drives one order transition (ACCEPTED, READY, PICKED_UP,
@@ -293,13 +283,13 @@ func (c *Client) SetStatus(ctx context.Context, token, orderID, status string) (
 	if err != nil {
 		return 0, err
 	}
-	code, _, _, err := c.do(ctx, http.MethodPost, "/api/orders/"+orderID+"/status", token, body, false)
+	code, _, _, err := c.do(ctx, http.MethodPost, "/api/orders/"+orderID+"/status", token, body, false, nil)
 	return code, err
 }
 
 // GetOrder reads one order as its owner.
 func (c *Client) GetOrder(ctx context.Context, token, orderID string) (*OrderView, int, error) {
-	code, payload, _, err := c.doRetry(ctx, http.MethodGet, "/api/orders/"+orderID, token, nil, false)
+	code, payload, _, err := c.doRetry(ctx, http.MethodGet, "/api/orders/"+orderID, token, nil, false, nil)
 	if err != nil {
 		return nil, code, err
 	}
@@ -318,7 +308,7 @@ func (c *Client) PingLocation(ctx context.Context, token, riderID string, lat, l
 		return err
 	}
 	code, _, _, err := c.doRetry(ctx, http.MethodPost,
-		"/api/riders/"+riderID+"/location", token, body, false)
+		"/api/riders/"+riderID+"/location", token, body, false, nil)
 	if err != nil {
 		return err
 	}
@@ -331,7 +321,7 @@ func (c *Client) PingLocation(ctx context.Context, token, riderID string, lat, l
 // ListOffers reads the rider's live offers; transport errors retry.
 func (c *Client) ListOffers(ctx context.Context, token, riderID string) ([]OfferView, int, error) {
 	code, payload, _, err := c.doRetry(ctx, http.MethodGet,
-		"/api/riders/"+riderID+"/offers", token, nil, false)
+		"/api/riders/"+riderID+"/offers", token, nil, false, nil)
 	if err != nil {
 		return nil, code, err
 	}
@@ -347,12 +337,13 @@ func (c *Client) ListOffers(ctx context.Context, token, riderID string) ([]Offer
 // AcceptOffer answers the offer accept route and returns the status.
 func (c *Client) AcceptOffer(ctx context.Context, token, riderID, offerID string, expected bool) (int, []byte, error) {
 	code, payload, _, err := c.do(ctx, http.MethodPost,
-		"/api/riders/"+riderID+"/offers/"+offerID+"/accept", token, nil, expected)
+		"/api/riders/"+riderID+"/offers/"+offerID+"/accept", token, nil, expected, nil)
 	return code, payload, err
 }
 
-// Track opens the SSE stream with a plain bearer header. The response
-// body belongs to the caller; the request lives as long as the ctx.
+// Track opens the SSE stream with a plain bearer header. The body
+// belongs to the caller and carries no per-request deadline; a connect
+// that never gets a response still counts as a transport failure.
 func (c *Client) Track(ctx context.Context, token, orderID string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.base+"/api/orders/"+orderID+"/track", nil)
@@ -363,6 +354,9 @@ func (c *Client) Track(ctx context.Context, token, orderID string) (*http.Respon
 	request.Header.Set("Accept", "text/event-stream")
 	response, err := c.http.Do(request)
 	if err != nil {
+		if ctx.Err() == nil {
+			c.stats.transportFailure()
+		}
 		return nil, err
 	}
 	c.stats.observe(response.StatusCode, false)

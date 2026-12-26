@@ -9,17 +9,16 @@ import (
 )
 
 // doubleAcceptShare of the normal accepts are sent twice concurrently:
-// one assignment, both 200.
-const doubleAcceptShare = 0.1
+// one assignment, both 200. The share lives on the engine as a knob.
 
 // runRider is one rider for the whole run: pings its location every
 // 3 to 5 s while polling its offers about once a second, and drives
 // the trips whose stages its movement consumes.
 func (e *engine) runRider(ctx context.Context, r *simRider) {
 	defer e.ridersWG.Done()
-	pingTimer := time.NewTimer(e.rng.pingDelay())
+	pingTimer := time.NewTimer(e.pingDelay())
 	defer pingTimer.Stop()
-	offerTicker := time.NewTicker(time.Second)
+	offerTicker := time.NewTicker(e.offerPoll)
 	defer offerTicker.Stop()
 	for {
 		select {
@@ -34,7 +33,7 @@ func (e *engine) runRider(ctx context.Context, r *simRider) {
 				ctx.Err() == nil {
 				fmt.Fprintf(e.out, "rider %s location ping failed: %v\n", r.id, err)
 			}
-			pingTimer.Reset(e.rng.pingDelay())
+			pingTimer.Reset(e.pingDelay())
 		}
 	}
 }
@@ -82,7 +81,7 @@ func (e *engine) fireDueLateAccepts(ctx context.Context, r *simRider, now time.T
 	var due []*seenOffer
 	for _, entry := range e.board {
 		if entry.riderID == r.id && entry.decision == decideLate && !entry.lateFired &&
-			now.Sub(entry.firstSeen) >= lateAcceptDelay {
+			now.Sub(entry.firstSeen) >= e.lateDelay {
 			entry.lateFired = true
 			due = append(due, entry)
 		}
@@ -104,6 +103,7 @@ func (e *engine) seen(offerID string) *seenOffer {
 // markSeen records first sight and the decision; the foreign injector
 // reads the same board, so entries exist even for offers never taken.
 func (e *engine) markSeen(offerID, orderID, riderID string, pickup point, at time.Time, decision offerDecision) *seenOffer {
+	e.tracker.OfferSeen(offerID)
 	e.boardMu.Lock()
 	defer e.boardMu.Unlock()
 	entry := &seenOffer{
@@ -116,7 +116,7 @@ func (e *engine) markSeen(offerID, orderID, riderID string, pickup point, at tim
 
 // acceptOffer performs a normal accept, sometimes two at once.
 func (e *engine) acceptOffer(ctx context.Context, r *simRider, entry *seenOffer) {
-	if e.rng.Float64() < doubleAcceptShare {
+	if e.rng.Float64() < e.doubleAcceptShare {
 		var wg sync.WaitGroup
 		results := make(chan int, 2)
 		for range 2 {
@@ -199,7 +199,7 @@ func (e *engine) lateAccept(ctx context.Context, r *simRider, entry *seenOffer) 
 // must answer 404.
 func (e *engine) injectForeignAccepts(ctx context.Context) {
 	defer e.tripsWG.Done()
-	ticker := time.NewTicker(8 * time.Second)
+	ticker := time.NewTicker(e.foreignEvery)
 	defer ticker.Stop()
 	for {
 		select {

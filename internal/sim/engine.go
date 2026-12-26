@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,9 +22,21 @@ const (
 	metresPerDeg = 111_320.0
 )
 
-// lateAcceptDelay is the 35 s the late-rate offers wait past first
-// sight; the 30 s offer TTL makes them 410 by then, by design.
-const lateAcceptDelay = 35 * time.Second
+// Engine timing defaults; they are fields so tests can shrink the
+// slow ones without changing the production defaults.
+const (
+	defaultFollowGrace  = 10 * time.Second
+	defaultPingFloor    = 3 * time.Second
+	defaultPingSpread   = 2 * time.Second
+	defaultOfferPoll    = 1 * time.Second
+	defaultLateDelay    = 35 * time.Second
+	defaultForeignEvery = 8 * time.Second
+)
+
+// Injected shares: creates doubled, accepts doubled, webhooks
+// replayed, signatures broken. The prompt says "some"; one in ten
+// keeps the noise cheap.
+const defaultInjectionShare = 0.1
 
 type point struct {
 	Lat float64
@@ -51,11 +64,15 @@ func (g *RNG) Intn(n int) int {
 	return g.r.Intn(n)
 }
 
-// pingDelay draws the next 3 to 5 s ping interval.
-func (g *RNG) pingDelay() time.Duration {
+func (g *RNG) int63n(n int64) int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return time.Duration(g.r.Int63n(int64(2*time.Second)) + int64(3*time.Second))
+	return g.r.Int63n(n)
+}
+
+// pingDelay draws the next ping interval.
+func (e *engine) pingDelay() time.Duration {
+	return time.Duration(e.rng.int63n(int64(e.pingSpread)) + int64(e.pingFloor))
 }
 
 // simRider is one moving rider: token, position and the FIFO stage
@@ -181,7 +198,8 @@ type orderHandle struct {
 	restaurantToken string
 	pickup          point
 	drop            point
-	terminalSeen    bool
+	terminalSeen    atomic.Bool
+	sweepDone       atomic.Bool
 	deliveredCh     chan struct{}
 	deliveredOnce   sync.Once
 }
@@ -204,6 +222,8 @@ type seenOffer struct {
 }
 
 // engine wires the run together around the shared client and tracker.
+// The timing knobs and injection shares are fields with production
+// defaults; tests override them for fast, deterministic runs.
 type engine struct {
 	cfg     Config
 	client  *Client
@@ -211,6 +231,24 @@ type engine struct {
 	tracker *Tracker
 	out     io.Writer
 	seed    int64
+
+	// final-phase knobs: sweep window, goroutine settle and slack;
+	// fields so the fake-server tests shrink the slow ones
+	sweepWindow    time.Duration
+	settleDelay    time.Duration
+	goroutineSlack int
+
+	followGrace  time.Duration
+	pingFloor    time.Duration
+	pingSpread   time.Duration
+	offerPoll    time.Duration
+	lateDelay    time.Duration
+	foreignEvery time.Duration
+
+	doubleCreateShare  float64
+	doubleAcceptShare  float64
+	replayWebhookShare float64
+	badSignatureShare  float64
 
 	riders      []simRider
 	restaurants []Actor
@@ -246,6 +284,22 @@ func newEngine(cfg Config, out io.Writer, seed int64) *engine {
 		seed:    seed,
 		orders:  map[string]*orderHandle{},
 		board:   map[string]*seenOffer{},
+
+		followGrace:  defaultFollowGrace,
+		pingFloor:    defaultPingFloor,
+		pingSpread:   defaultPingSpread,
+		offerPoll:    defaultOfferPoll,
+		lateDelay:    defaultLateDelay,
+		foreignEvery: defaultForeignEvery,
+
+		sweepWindow:    defaultSweepWindow,
+		settleDelay:    defaultSettleDelay,
+		goroutineSlack: defaultGoroutineSlack,
+
+		doubleCreateShare:  defaultInjectionShare,
+		doubleAcceptShare:  defaultInjectionShare,
+		replayWebhookShare: defaultInjectionShare,
+		badSignatureShare:  defaultInjectionShare,
 	}
 }
 
@@ -269,11 +323,9 @@ func (e *engine) run(ctx context.Context) int {
 	}
 	fmt.Fprintf(e.out, "seed: %d, near: %.4f,%.4f\n", e.seed, e.near.Lat, e.near.Lng)
 
-	setupCtx, setupCancel := context.WithTimeout(ctx, requestTimeout)
-	actors, status, err := e.client.CreateActors(setupCtx,
+	actors, status, err := e.client.CreateActors(ctx,
 		e.cfg.Riders, e.cfg.Restaurants, e.cfg.Customers, e.cfg.Capacity,
 		pointArg{Lat: e.near.Lat, Lng: e.near.Lng})
-	setupCancel()
 	if status == 404 {
 		fmt.Fprintln(e.out, "EVAL_ENABLED must be true: /api/eval/actors answered 404")
 		return 1
@@ -335,7 +387,7 @@ func (e *engine) run(ctx context.Context) int {
 	}()
 	select {
 	case <-grace:
-	case <-time.After(10 * time.Second):
+	case <-time.After(e.followGrace):
 		e.followCancel()
 		e.followWG.Wait()
 	}

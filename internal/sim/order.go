@@ -11,16 +11,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// Injected shares: creates doubled, webhooks replayed, signatures
-// broken. The prompt says "some"; one in ten keeps the noise cheap.
-const (
-	doubleCreateShare  = 0.1
-	replayWebhookShare = 0.1
-	badSignatureShare  = 0.1
-)
-
 // spawnOrders creates the orders at an even rate over the duration and
-// hands each to its own lifecycle goroutine.
+// hands each to its own lifecycle goroutine. The injection shares are
+// engine knobs: one in ten by default, zero in the tests.
 func (e *engine) spawnOrders(ctx context.Context) {
 	defer e.ordersWG.Done()
 	interval := e.cfg.Duration / time.Duration(e.cfg.Orders)
@@ -122,7 +115,7 @@ func (e *engine) runOrder(ctx context.Context, handle *orderHandle) {
 // createOrder posts the order, sometimes twice concurrently with one
 // idempotency key: both must answer 201 with the same order id.
 func (e *engine) createOrder(ctx context.Context, handle *orderHandle, key string, body []byte) (*OrderView, int, error) {
-	if e.rng.Float64() >= doubleCreateShare {
+	if e.rng.Float64() >= e.doubleCreateShare {
 		order, _, code, err := e.client.CreateOrder(ctx, handle.customerToken, key, body)
 		return order, code, err
 	}
@@ -192,7 +185,7 @@ func (e *engine) payOrder(ctx context.Context, handle *orderHandle, total string
 		return false
 	}
 
-	if e.rng.Float64() < badSignatureShare {
+	if e.rng.Float64() < e.badSignatureShare {
 		// a wrong secret produces a well-formed but invalid signature
 		code, _, err := e.client.Webhook(ctx, SignWebhook("whsec_not_the_secret", payload), payload, true)
 		if err == nil && code != http.StatusUnauthorized {
@@ -214,7 +207,7 @@ func (e *engine) payOrder(ctx context.Context, handle *orderHandle, total string
 	}
 	e.tracker.OrderPaid(handle.id)
 
-	if e.rng.Float64() < replayWebhookShare {
+	if e.rng.Float64() < e.replayWebhookShare {
 		// byte-for-byte resend: the same event id and payload must be
 		// recognised as the duplicate it is
 		code, _, err := e.client.Webhook(ctx, signature, payload, false)
