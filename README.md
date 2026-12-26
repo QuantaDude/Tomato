@@ -190,13 +190,17 @@ status event. `EventSource` clients that cannot set headers use
 - JWT auth with bcrypt password hashing (role authorization middleware)
 - Google Gen AI Go SDK (`google.golang.org/genai`) for the Interactions
   API support assistant, storage off
+- A server-rendered web frontend (`frontend/`, `html/template` + HTMX +
+  Alpine.js + Leaflet, everything embedded with `go:embed`) on port 8081
+  behind the compose profile `web`
 
 ## Quick start
 
 ```sh
 cp .env.example .env
-make up            # postgres, redis, api, worker
+make up                      # postgres, redis, api, worker
 curl localhost:8080/healthz
+docker compose --profile web up -d web   # optional: the web frontend on 127.0.0.1:8081
 ```
 
 `make up` is enough: the API applies the embedded `migrations/*.up.sql` at
@@ -328,6 +332,11 @@ cmd/
   api/                 HTTP API entry point, admin seeding
   worker/              Asynq worker entry point
   seed/                Development dataset entry point (make seed-dev)
+frontend/               Web frontend (html/template + HTMX + Alpine + Leaflet)
+  cmd/web/             Web binary: port 8081, / for customers, /admin for ops
+  internal/webapp/     Router, session, CSRF, rate limits, pages
+  templates/           Server-rendered layouts, pages, partials
+  static/              Embedded css, js, vendored libs, fonts, icons, art
 internal/
   config/              Environment configuration
   auth/                JWT, middleware, register/login, admin seeding
@@ -347,3 +356,13 @@ migrations/             Database schema
 ```
 
 API documentation is served at `/docs` (Swagger UI) and `/openapi.yaml`.
+
+The web frontend's own docs — design research, run instructions and the
+reverse proxy setup (including no buffering for SSE) — live in
+`frontend/README.md`.
+
+## Credits
+
+The Go gopher was designed by Renée French and is used under the
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) license — see
+`frontend/README.md`.
