@@ -78,14 +78,18 @@ func TestSurgeOffDispatchesOnTheNormalRingsOnly(t *testing.T) {
 
 // TestSurgeNeedsWaitingBeyondTheFreeSlots: demand inside the minimum but
 // under the supply does not surge, and the nearest rider inside the
-// normal ring still gets the offer first.
+// normal ring still gets the offer first. The supply counts only
+// riders the normal ring can reach: a free rider at 7 km is not
+// supply (DECISIONS 88).
 func TestSurgeNeedsWaitingBeyondTheFreeSlots(t *testing.T) {
-	env, _ := newSurgeEnv(t, 3, true)
-	// three riders of capacity 2 nearby: six free slots, so five
-	// waiting orders do not exceed the supply
+	env, _ := newSurgeEnv(t, 4, true)
+	// three riders of capacity 2 nearby: six free slots inside the
+	// normal 5 km ring, so five waiting orders do not exceed supply;
+	// the fourth rider at 7 km is unreachable today and not counted
 	env.pingRider(t, env.riders[0], 100)
 	env.pingRider(t, env.riders[1], 300)
-	env.pingRider(t, env.riders[2], 7000)
+	env.pingRider(t, env.riders[2], 400)
+	env.pingRider(t, env.riders[3], 7000)
 
 	var target uuid.UUID
 	for i := 0; i < 5; i++ {
@@ -272,4 +276,71 @@ func TestSurgeStateIsSafeUnderConcurrency(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestSurgeCountsFreeSlotsInsideTheNormalRingOnly (DECISIONS 88): no
+// rider inside the 5 km normal ring, free riders at 7 km, five waiting
+// orders — the supply is zero, the restaurant surges, and the widened
+// ring reaches one of them with an offer.
+func TestSurgeCountsFreeSlotsInsideTheNormalRingOnly(t *testing.T) {
+	env, _ := newSurgeEnv(t, 3, true)
+	// three riders of capacity 2, all 7 km east: six free slots that
+	// the old 8 km measurement ring would have counted as supply
+	env.pingRider(t, env.riders[0], 7000)
+	env.pingRider(t, env.riders[1], 7100)
+	env.pingRider(t, env.riders[2], 7200)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-normal-ring-"+uuid.NewString())
+		target = order.ID
+	}
+
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if !state.Surge || state.Waiting != 5 || state.FreeSlots != 0 {
+		t.Fatalf("state = %+v, want surge with 5 waiting against 0 reachable slots", state)
+	}
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch under surge: %v", err)
+	}
+	offers := env.offersForOrder(t, target)
+	if len(offers) != 1 {
+		t.Fatalf("offers = %+v, want one: the widened ring must reach the 7 km supply", offers)
+	}
+}
+
+// TestSurgeStopIsLoggedOnlyAfterASurge: a quiet restaurant's first
+// measurement logs nothing at all — a stop only exists after a start.
+func TestSurgeStopIsLoggedOnlyAfterASurge(t *testing.T) {
+	env, logs := newSurgeEnv(t, 1, true)
+	restID := env.restaurant.ID
+
+	// no demand, no riders: the first measurement must stay silent
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("quiet measure: %v", err)
+	}
+	if got := logs.String(); got != "" {
+		t.Fatalf("quiet first logs = %q, want silence: no stop without a start", got)
+	}
+
+	// demand arrives past the minimum: the start is logged
+	for i := 0; i < 5; i++ {
+		env.readyOrder(t, "surge-quiet-"+uuid.NewString())
+	}
+	env.service.surgeMu.Lock()
+	entry := env.service.surgeCache[restID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[restID] = entry
+	env.service.surgeMu.Unlock()
+	logs.Reset()
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("surging measure: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge started") {
+		t.Fatalf("surging logs = %q, want a surge started line", got)
+	}
 }

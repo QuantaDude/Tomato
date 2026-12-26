@@ -242,12 +242,14 @@ func (s *Service) surgeState(ctx context.Context, restaurantID uuid.UUID, lat, l
 	prev, had := s.surgeCache[restaurantID]
 	s.surgeCache[restaurantID] = surgeEntry{state: state, at: time.Now()}
 	s.surgeMu.Unlock()
-	if !had || prev.state.Surge != state.Surge {
-		event := "surge stopped"
-		if state.Surge {
-			event = "surge started"
-		}
-		s.log.Info(event, "restaurant_id", restaurantID,
+	// a stop only exists after a start: the first measurement of a
+	// quiet restaurant logs nothing at all (DECISIONS 88)
+	if state.Surge && (!had || !prev.state.Surge) {
+		s.log.Info("surge started", "restaurant_id", restaurantID,
+			"waiting", state.Waiting, "free_slots", state.FreeSlots,
+			"radius_km", state.RadiusKm)
+	} else if had && prev.state.Surge && !state.Surge {
+		s.log.Info("surge stopped", "restaurant_id", restaurantID,
 			"waiting", state.Waiting, "free_slots", state.FreeSlots,
 			"radius_km", state.RadiusKm)
 	}
