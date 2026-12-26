@@ -17,6 +17,7 @@ import (
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 	"github.com/quantadude/tomato/internal/queue"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/internal/surge"
 )
 
 // SweepInterval follows ARCHITECTURE section 6: the sweeper runs every
@@ -56,6 +57,18 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		CooldownBase: cfg.IgnoreCooldownBase,
 		CooldownMax:  cfg.IgnoreCooldownMax,
 		MaxWait:      cfg.DispatchMaxWait,
+		Surge: surge.Settings{
+			Enabled:     cfg.SurgeEnabled,
+			RingKm:      cfg.SurgeRingKm,
+			MinWaiting:  cfg.SurgeMinWaiting,
+			MaxRadiusKm: cfg.SurgeMaxRadiusKm,
+		},
+		Batching: dispatch.Batching{
+			Enabled:     cfg.BatchingEnabled,
+			RestaurantM: cfg.BatchRestaurantM,
+			DropM:       cfg.BatchDropM,
+			ETAMax:      cfg.BatchETAMax,
+		},
 	}, enqueuer, logger)
 
 	go reconcileLoop(ctx, dispatchService, ReconcileInterval, logger)

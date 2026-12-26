@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/quantadude/tomato/internal/auth"
 	"github.com/quantadude/tomato/internal/dispatch"
 	"github.com/quantadude/tomato/internal/orders"
 )
@@ -85,7 +86,8 @@ func (s *Server) acceptRiderOffer(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		writeJSON(w, http.StatusOK, order)
+		// the accepting rider reads the full sequence they now carry
+		s.writeOrderView(w, r, order, auth.RoleRider)
 	}
 }
 

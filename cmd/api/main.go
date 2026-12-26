@@ -18,6 +18,7 @@ import (
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 	"github.com/quantadude/tomato/internal/queue"
 	"github.com/quantadude/tomato/internal/support"
+	"github.com/quantadude/tomato/internal/surge"
 	"github.com/quantadude/tomato/internal/tracking"
 	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
@@ -99,6 +100,18 @@ func main() {
 		CooldownBase: cfg.IgnoreCooldownBase,
 		CooldownMax:  cfg.IgnoreCooldownMax,
 		MaxWait:      cfg.DispatchMaxWait,
+		Surge: surge.Settings{
+			Enabled:     cfg.SurgeEnabled,
+			RingKm:      cfg.SurgeRingKm,
+			MinWaiting:  cfg.SurgeMinWaiting,
+			MaxRadiusKm: cfg.SurgeMaxRadiusKm,
+		},
+		Batching: dispatch.Batching{
+			Enabled:     cfg.BatchingEnabled,
+			RestaurantM: cfg.BatchRestaurantM,
+			DropM:       cfg.BatchDropM,
+			ETAMax:      cfg.BatchETAMax,
+		},
 	}, enqueuer, logger)
 	trackingService := tracking.NewService(db, redisClient, logger)
 
@@ -141,7 +154,17 @@ func main() {
 		WebhookSecret: []byte(cfg.WebhookSecret),
 		// the browser origins the deployed front-ends run on
 		AllowedOrigins: cfg.CORSAllowedOrigins,
-		Logger:         logger,
+		// the Step 9 Redis counters, on by default (section 12)
+		RateLimits: httpapi.RateLimits{
+			Enabled:        cfg.RateLimitEnabled,
+			RiderPerSec:    cfg.RateRiderPerSec,
+			UserPerSec:     cfg.RateUserPerSec,
+			SupportPerMin:  cfg.RateSupportPerMin,
+			LoginPerMin:    cfg.RateLoginPerMin,
+			RegisterPerMin: cfg.RateRegisterPerMin,
+			TrustedProxies: cfg.TrustedProxies,
+		},
+		Logger: logger,
 	})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

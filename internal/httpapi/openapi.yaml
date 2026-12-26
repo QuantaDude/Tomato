@@ -66,6 +66,7 @@ paths:
                   role: { type: string, enum: [customer, restaurant, rider] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '409': { $ref: '#/components/responses/EmailTaken' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/auth/login:
     post:
       security: []
@@ -94,6 +95,7 @@ paths:
                   role: { type: string, enum: [customer, restaurant, rider, admin] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/me:
     get:
       summary: Identity of the token's subject
@@ -138,6 +140,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/KeyReused' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/orders/{id}/status:
     post:
       summary: Transition an order through its state machine
@@ -165,6 +168,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '409':
           description: Illegal transition (invalid_transition) or unpaid order (payment_required)
           content:
@@ -185,6 +189,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/orders/{id}/track:
     get:
       summary: Subscribe to live order updates using Server-Sent Events
@@ -235,6 +240,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/location:
     post:
       summary: Ingest a rider location ping
@@ -260,6 +266,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/offers:
     get:
       summary: List a rider's pending offers
@@ -305,6 +312,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/riders/{id}/offers/{offerId}/accept:
     post:
       summary: Accept a dispatch offer
@@ -322,13 +330,17 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200':
-          description: Offer accepted; the body is the assigned order
+          description: >
+            Offer accepted; the body is the assigned order with its stop
+            sequence — the accepting rider reads the full route they now
+            carry, so more than two stops means the order is batched.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: No such offer for this rider }
         '409': { description: The order can no longer be assigned }
         '410': { description: The offer expired }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /api/payments/webhook:
     post:
       security: []
@@ -426,6 +438,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '404': { description: The named order does not exist }
   /api/admin/delays:
     get:
@@ -444,6 +457,38 @@ paths:
               schema: { $ref: '#/components/schemas/DelayListing' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /api/admin/surge:
+    get:
+      summary: The surge state measured around one point
+      description: >
+        Admin-only ops window (Step 9, DECISIONS 81): waiting READY
+        orders against the free slots of fresh, eligible riders inside
+        SURGE_RING_KM (default 8 km) around the requested point, and the
+        search radius the dispatcher would use there — the normal ring
+        while demand is inside the supply, or the widened ring capped at
+        SURGE_MAX_RADIUS_KM when waiting exceeds free slots and reaches
+        SURGE_MIN_WAITING.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lng
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200':
+          description: The measured surge state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SurgeState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { description: The measurement failed (database or location store unreachable) }
   /api/eval/actors:
     post:
       security: []
@@ -544,6 +589,18 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: >
+        The caller spent its window (section 12): fixed-window Redis
+        counters per user on the authenticated routes, per IP on login
+        and register only. The envelope's code is rate_limited.
+      headers:
+        Retry-After:
+          description: Seconds until the window resets
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
   parameters:
     OrderID:
       name: id
@@ -606,6 +663,35 @@ components:
         ready_at: { type: [string, 'null'], format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        stops:
+          type: array
+          description: >
+            The assigned rider's planned stop sequence (Step 9 batching,
+            DECISIONS 82-84): the order responses, the status-change echo
+            and the accept echo carry it. Riders and admins see every
+            stop in full; customers and restaurants see only their own
+            stops, each with how many stops come first — never another
+            order's id or coordinates. Unassigned and terminal orders
+            carry none.
+          items: { $ref: '#/components/schemas/StopView' }
+    StopView:
+      type: object
+      description: >
+        One stop of the rider's sequence. The full view (riders and
+        admins) carries order_id, lat and lng; the redacted view
+        (customers and restaurants) carries only the kind, how many
+        stops come first and the arrival estimate.
+      required: [kind, stops_before, eta]
+      properties:
+        kind: { type: string, enum: [pickup, drop] }
+        order_id: { type: string, format: uuid }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        stops_before:
+          type: integer
+          minimum: 0
+          description: How many stops of the full sequence come before this one
+        eta: { type: string, format: date-time }
     OrderItem:
       type: object
       required: [name, qty, price]
@@ -632,6 +718,25 @@ components:
           properties:
             lat: { type: number, minimum: -90, maximum: 90 }
             lng: { type: number, minimum: -180, maximum: 180 }
+    SurgeState:
+      type: object
+      description: One surge measurement around a point (DECISIONS 81)
+      required: [surge, waiting, free_slots, radius_km]
+      properties:
+        surge:
+          type: boolean
+          description: waiting > free_slots AND waiting >= SURGE_MIN_WAITING
+        waiting:
+          type: integer
+          minimum: 0
+          description: READY orders with no rider, inside the max-wait cutoff, within the ring
+        free_slots:
+          type: integer
+          minimum: 0
+          description: Sum of spare slots of fresh, eligible riders within the ring
+        radius_km:
+          type: number
+          description: The search radius — the normal ring, or the widened one during surge
     LiveRider:
       type: object
       description: The assigned rider's last known position.

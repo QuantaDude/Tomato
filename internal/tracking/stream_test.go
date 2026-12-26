@@ -11,6 +11,7 @@ import (
 
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/internal/route"
 )
 
 // newTestService builds a service over the test Redis only: the stream
@@ -262,8 +263,21 @@ func TestLocationEventsCountTheCarriedStops(t *testing.T) {
 	carrying := newPickedUpStream()
 	// the earlier drop sits 1 km behind the rider: the detour through it
 	// adds 2 km over the direct 3 km leg to this order's drop
-	carrying.stops = []orders.Drop{
-		{Lat: 28.60 - meridianDegrees(1000), Lng: 77.20},
+	carrying.route = []route.Order{
+		{
+			ID:       uuid.New(),
+			Pickup:   route.Point{Lat: 28.60, Lng: 77.20},
+			Drop:     route.Point{Lat: 28.60 - meridianDegrees(1000), Lng: 77.20},
+			PickedUp: true,
+			Seq:      time.Now().Add(-time.Minute),
+		},
+		{
+			ID:       testOrderID,
+			Pickup:   route.Point{Lat: 28.60, Lng: 77.20},
+			Drop:     route.Point{Lat: 28.60 + meridianDegrees(3000), Lng: 77.20},
+			PickedUp: true,
+			Seq:      time.Now(),
+		},
 	}
 
 	readLocation := func(stream *Stream) LocationEvent {
@@ -292,6 +306,63 @@ func TestLocationEventsCountTheCarriedStops(t *testing.T) {
 	want := time.Duration(travelSeconds(2000)) * time.Second
 	if diff := carryingEvent.ETA.Sub(*directEvent.ETA); diff < want-time.Second || diff > want+time.Second {
 		t.Fatalf("the detour added %s of ETA, want the 2 km detour leg %s", diff, want)
+	}
+}
+
+// TestLocationEventsCountTheBatchedRouteBeforePickup: an assigned
+// order not yet picked up still prices its ETA through the shared route
+// (DECISIONS 82 replaces decision 61's single-order view).
+func TestLocationEventsCountTheBatchedRouteBeforePickup(t *testing.T) {
+	svc := newTestService(t)
+	rider := uuid.New()
+
+	solo := newTestStream(t, svc, rider, true)
+	solo.route = []route.Order{{
+		ID:     testOrderID,
+		Pickup: route.Point{Lat: 28.60, Lng: 77.20},
+		Drop:   route.Point{Lat: 28.60 + meridianDegrees(3000), Lng: 77.20},
+	}}
+
+	batched := newTestStream(t, svc, rider, true)
+	batched.route = []route.Order{
+		{
+			ID:     uuid.New(),
+			Pickup: route.Point{Lat: 28.60, Lng: 77.20},
+			Drop:   route.Point{Lat: 28.60 - meridianDegrees(1000), Lng: 77.20},
+			Seq:    time.Now().Add(-time.Minute),
+		},
+		{
+			ID:     testOrderID,
+			Pickup: route.Point{Lat: 28.60, Lng: 77.20},
+			Drop:   route.Point{Lat: 28.60 + meridianDegrees(3000), Lng: 77.20},
+			Seq:    time.Now(),
+		},
+	}
+
+	readLocation := func(stream *Stream) *time.Time {
+		t.Helper()
+		pushPing(t, stream, riders.PingEvent{Lat: 28.60, Lng: 77.20, Ts: 1})
+		events := stream.Drain(context.Background())
+		if len(events) != 1 || events[0].Name != eventNameLocation {
+			t.Fatalf("the ping produced %v, want one location event", events)
+		}
+		var payload LocationEvent
+		if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+			t.Fatalf("decode location event: %v", err)
+		}
+		return payload.ETA
+	}
+
+	soloETA := readLocation(solo)
+	batchedETA := readLocation(batched)
+	if soloETA == nil || batchedETA == nil {
+		t.Fatal("a location event carried no ETA")
+	}
+	// the other order's pickup sits on the route and its drop comes
+	// first: the detour adds the 1 km down and the extra 1 km back up
+	want := time.Duration(travelSeconds(2000)) * time.Second
+	if diff := batchedETA.Sub(*soloETA); diff < want-time.Second || diff > want+time.Second {
+		t.Fatalf("the batched ETA adds %s over the solo one, want the 1 km detour leg %s", diff, want)
 	}
 }
 

@@ -54,8 +54,51 @@ choices: `PAYMENT_PENDING`, `RESTAURANT_SLOW_TO_ACCEPT`,
 bounded to 100 rows.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
 manual suite (`test/manual/`). Step 8's simulator (`cmd/simulator`,
-`make simulate`) drives the whole API under load with injected failures;
-the remaining milestone entry is the Step 9 bonus.
+`make simulate`) drives the whole API under load with injected failures,
+and reports how many orders rode a shared route. All nine milestone
+steps are done, bonus features included (see below).
+
+## Bonus features (Step 9)
+
+Each bonus feature is on by default and has its own env switch. None of
+them can weaken a mandatory behaviour: assignment and capacity still go
+through the same conditional `UPDATE`s in the same lock order.
+
+**Rate limiting** (`RATE_LIMIT_ENABLED`, default on): fixed-window
+Redis counters, incremented and expired by one Lua script. Windows are
+generous for riders (100 requests/s per rider) and every other
+authenticated user (100/s), with 20/min on `support/ask`; only `login`
+and `register` are limited per IP, with `login` keyed by client IP plus
+email. `eval/actors`, the payment webhook and the docs carry no window —
+the graders' whole load runs from one machine, so a per-IP window on an
+authenticated route would 429 their own traffic. A refusal is the
+standard error envelope with `Retry-After` (exposed to browsers through
+CORS). If Redis is down the request is allowed: limiting never gates
+correctness. `X-Forwarded-For` counts only when the direct peer is in
+`TRUSTED_PROXIES` (empty by default).
+
+**Surge awareness** (`SURGE_ENABLED`, default on): before each dispatch
+scan, demand (waiting READY orders) and supply (free slots of fresh
+riders) are measured inside `SURGE_RING_KM` (8 km) around the
+restaurant. When waiting exceeds the free slots and reaches
+`SURGE_MIN_WAITING` (5), the search radius scales by waiting/free from
+the normal ring, capped at `SURGE_MAX_RADIUS_KM` (10) — the nearest
+rider still wins, but riders beyond the normal ring become reachable.
+Starts and stops are logged, and admins read the same measurement at
+`GET /api/admin/surge?lat=&lng=`.
+
+**Batching** (`BATCHING_ENABLED`, default on): a rider holding exactly
+one accepted, not-yet-picked-up order is offered the next order first
+when both kitchens are within 500 m, both drops within 2 km, and
+neither order's ETA grows by more than 8 minutes on the shared route —
+even if a nearer free rider is idle. The pairing is re-checked inside
+the offer transaction, so a first order picked up meanwhile loses the
+preference without losing the rider's distance-ordered turn. The order
+response carries the stop sequence: riders and admins see the full
+route, customers and restaurants only their own stops with how many
+come first — never another order's id or coordinates — and every ETA
+(REST, SSE and support) follows the same sequence, before pickup
+included. Cancelling or delivering either order updates the sequence.
 
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only

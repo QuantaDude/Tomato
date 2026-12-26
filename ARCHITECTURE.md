@@ -89,6 +89,7 @@ CREATE INDEX offers_rider_status_idx
 | `POST /api/payments/webhook` | HMAC signature | |
 | `POST /api/support/ask` | customer | |
 | `GET /api/admin/delays` | admin | delay reasons for ops |
+| `GET /api/admin/surge?lat=&lng=` | admin | the surge state measured around the point |
 | `POST /api/eval/actors` | only if `EVAL_ENABLED=true` | |
 
 Order request body:
@@ -106,7 +107,7 @@ One error format everywhere:
 {"error":{"code":"invalid_transition","message":"PLACED cannot move to READY","details":{"request_id":"..."}}}
 ```
 
-`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8). A CORS middleware in the same shared stack answers browser cross-origin requests for the exact origins in `CORS_ALLOWED_ORIGINS` (default the two roop-dev.space hosts): preflights end at the middleware with `204` and the allow headers, and an allowed origin is echoed exactly on every response, `Vary: Origin` included, so a front-end on either host can call the API.
+`details` is always present: it carries the request id, and validation failures add a `fields` array. The router middleware also accepts `?access_token=` on the SSE route only (section 8). A CORS middleware in the same shared stack answers browser cross-origin requests for the exact origins in `CORS_ALLOWED_ORIGINS` (default the two roop-dev.space hosts): preflights end at the middleware with `204` and the allow headers, and an allowed origin is echoed exactly on every response, `Vary: Origin` included, so a front-end on either host can call the API. `Retry-After` is exposed through `Access-Control-Expose-Headers` so a browser can read a 429's wait window (section 12).
 
 | Status | Codes |
 |---|---|
@@ -179,7 +180,9 @@ Set `DelayedTaskCheckInterval: time.Second`. The asynq default is 5 s, which wou
 
 ### Offering
 
-1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider. If stale riders crowd live ones out of that count, `riders.Nearest` doubles it — up to 1000 — until enough live riders are found or the geo set is exhausted.
+**Surge awareness** (`SURGE_ENABLED`, DECISIONS 81, 88) measures demand inside `SURGE_RING_KM` (default 8 km) around the restaurant before the scan: `waiting` is READY orders with no rider inside the max-wait cutoff, and `free_slots` is the spare capacity of fresh, eligible riders inside the normal dispatch radius — riders beyond it are unreachable supply today (DECISIONS 88). When `waiting > free_slots` and `waiting >= SURGE_MIN_WAITING` (5), the scan appends one widened ring — the normal outermost ring scaled by `waiting / max(free_slots, 1)`, capped at `SURGE_MAX_RADIUS_KM` (10) — so supply beyond the normal ring becomes reachable. The nearest-first order never changes: a wider ring only reaches riders the normal rings cannot. One measurement is cached per restaurant for the reconciler cadence, every start and stop is logged with the counters, a failed measurement warns and falls back to the normal rings, and `GET /api/admin/surge?lat=&lng=` reads the same state freshly for ops.
+
+1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider the batching hard rule also lets through — with batching on, a ring whose riders all fail that rule counts as empty and the scan continues outward, so gated riders never hide the wider rings' supply (DECISIONS 89). If stale riders crowd live ones out of that count, `riders.Nearest` doubles it — up to 1000 — until enough live riders are found or the geo set is exhausted.
 2. **Filter.** Keep riders seen in the last 60 s (`riders:seen`), then check eligibility in SQL and keep the geo order in Go:
 
 ```sql
@@ -210,6 +213,8 @@ UPDATE riders SET reserved_orders = reserved_orders + 1
 Idle time never beats distance by much, because M4 says "nearest". Take the nearest eligible rider's distance `d`. The **band** is every eligible rider within `d + IDLE_BAND_M` (suggested 300 m). Inside the band, fully idle riders (`active_orders + reserved_orders = 0`) come first, longest idle first, using `LEAST(now() - idle_since, IDLE_CAP)` with `IDLE_CAP` default 10 min. Everyone else, and everyone outside the band, stays in distance order after them.
 
 The cap matters because `idle_since` is not reset when a rider comes online, so someone who reopened the app after hours is not treated as infinitely deserving. Leave the band off until the core dispatch tests pass, then enable it for the demo.
+
+**Batching** (`BATCHING_ENABLED`, DECISIONS 82-84) reorders the candidates before the reservation: a rider holding exactly one accepted, not-yet-picked-up order — same kitchen within 500 m (`BATCHING_RESTAURANT_M`), drops within 2 km (`BATCHING_DROP_M`), neither order's drop ETA growing past 8 minutes (`BATCHING_ETA_MAX`) on the shared route — is offered first, ahead of nearer free riders. The rider still sits inside the dispatch radius and passes the same eligibility filter; the offer still reserves through the same conditional `UPDATE` under the order lock, with the first order's row re-read inside that transaction without locking it so a pickup that happened meanwhile demotes the rider back to their distance-ordered slot. The hard rule gates every candidate who already holds an order — assigned and undelivered, or behind a pending offer — only when the new order's drop sits within `BATCHING_DROP_M` of every drop they hold; idle riders are never gated, if nobody qualifies the order waits for the reconciler, and the whole rule rides the `BATCHING_ENABLED` switch. The shared route is FIFO: pickups of the pending orders in accept order, then drops in pickup order. The order responses carry the stop sequence — the rider and admin see it in full; the customer and restaurant see only their own stops with `stops_before` and the arrival estimate — and every ETA (REST, SSE and support) follows that same sequence, before pickup included, which replaces decision 61's single-order limitation. Cancelling or delivering either order updates the sequence and the ETA on the next read.
 
 ### Accepting
 
@@ -258,7 +263,7 @@ UPDATE riders SET active_orders = active_orders - 1,
  WHERE id = $rider;
 ```
 
-**Lock order is always order, then offer, then rider.** Keeping one order everywhere avoids deadlocks between accept, expire and cancel. Batched operations lock orders by ascending id first.
+**Lock order is always order, then offer, then rider.** Keeping one order everywhere avoids deadlocks between accept, expire and cancel. Batched operations lock orders by ascending id first. A batched offer locks the candidate rider rows in ascending id order between the order row and the offer insert, and never locks a second order row.
 
 If an assigned rider goes offline, the order stays assigned; the delay classifier (section 10) reports `RIDER_OFFLINE` for ops, derived from the rider's freshness — no flag is stored on the order. Automatic reassignment is deliberately left out.
 
@@ -351,10 +356,11 @@ Payment does not move the order to ACCEPTED. The restaurant does that, and gets 
 
 Build in this order, after all mandatory items pass. The ignored-offer cooldown is part of core dispatch, not a bonus.
 
-1. **Rate limiting:** Redis counters per user and per IP. Keep limits generous for pings and the test simulator.
-2. **Idle tie-breaker:** `IDLE_BAND_M` in section 7. Off by default so strict nearest-rider behaviour is the baseline.
-3. **Surge awareness:** when waiting orders exceed free slots among fresh riders, add one wider ring (`SURGE_RING_KM`, default 8) after the normal rings, and favour batching. On their own, rings never change who is nearest. They cap query cost and give surge a place to widen.
-4. **Batching:** prefer a rider holding one not-yet-picked-up order when both restaurants are within 500 m, both drops are within 2 km, and neither ETA grows by more than 8 minutes. Return the stop sequence on the order.
+Each feature has its own env switch, on by default, and every one composes with the mandatory paths unchanged: assignment and capacity still go through the same conditional UPDATEs in the same lock order, and no feature can weaken a mandatory behaviour. The Step 9 instruction skipped the idle tie-breaker, so `IDLE_BAND_M` (section 7) stays unbuilt.
+
+1. **Rate limiting** (`RATE_LIMIT_ENABLED`, DECISIONS 80): fixed-window Redis counters, incremented and expired by one Lua script. Redis down means the request is allowed. The scopes: per-user windows on the authenticated routes — rider routes at `RATE_LIMIT_RIDER_PER_SEC` (default 100), other authenticated routes at `RATE_LIMIT_USER_PER_SEC` (100), `support/ask` at `RATE_LIMIT_SUPPORT_PER_MIN` (20) — and per-IP windows only on login (keyed by IP plus email, checked in the handler after the body parses) and register. Nothing else is limited: the webhook, `eval/actors`, health and docs carry no window, and no per-IP limit exists anywhere on an authenticated route, because the graders' whole simulator load arrives from one machine. A refusal is the standard error envelope with `Retry-After`, cross-origin readable (`Access-Control-Expose-Headers`). `X-Forwarded-For` is honored only when the direct peer is in `TRUSTED_PROXIES` (IPs or CIDRs, empty by default): the rightmost non-trusted hop is the client, and `RemoteAddr` is never rewritten.
+2. **Surge awareness** (`SURGE_ENABLED`, DECISIONS 81): see the surge paragraphs in section 7.
+3. **Batching** (`BATCHING_ENABLED`, DECISIONS 82): see the batching paragraphs in section 7.
 
 ## 13. Testing
 

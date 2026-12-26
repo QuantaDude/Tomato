@@ -162,8 +162,10 @@ func (e *engine) acceptOffer(ctx context.Context, r *simRider, entry *seenOffer)
 }
 
 // recordAssignment counts one 200 accept: the tracker's per-(order,
-// rider) rule already folds the deliberate double accept into one.
+// rider) rule already folds the deliberate double accept into one, and
+// the batched counter reads the held load before this order joins it.
 func (e *engine) recordAssignment(ctx context.Context, entry *seenOffer, r *simRider) {
+	e.tracker.BatchedAccept(r.id)
 	e.tracker.OfferAccepted(entry.orderID, r.id, time.Now())
 	e.tracker.OfferOutcome(entry.offerID, "accepted")
 	e.tracker.HeldAcquired(r.id, entry.orderID)

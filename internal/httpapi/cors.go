@@ -56,9 +56,11 @@ func CORS(origins []string) func(http.Handler) http.Handler {
 
 // grantOrigin writes the per-origin allow pair: the exact origin is
 // echoed, never a wildcard, so allowing credentials stays spec-safe.
+// Retry-After is exposed so a browser can read a 429's wait (section 12).
 func grantOrigin(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Credentials", "true")
+	w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 }
 
 // normalizeOrigin folds an Origin header onto the lowercase scheme://host
