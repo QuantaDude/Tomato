@@ -105,13 +105,21 @@ Invariants — any violation exits 1: no order is accepted by two riders
 and `GET /api/orders/:id` shows the rider that got the 200; no rider
 holds more than `--capacity` orders (a slot counts from the accept's 200
 until just before the DELIVERED request, so client timing cannot fake a
-failure); every paid order reaches DELIVERED before `--timeout`; no 5xx;
-and with `--database-url`: at most one ACCEPTED offer per order,
+failure); every paid order reaches DELIVERED before `--timeout`; created,
+paid and delivered must each equal `--orders` — a run cut short by
+`--timeout` fails, not passes; no request is allowed to vanish: one that
+never gets a response is counted and reported (every non-SSE request
+carries a 15 s deadline; streams deliberately carry none); the final
+sweep re-reads every order and one it cannot check is itself a violation;
+a followed SSE stream must reach DELIVERED and close on it; no 5xx; and
+with `--database-url`: at most one ACCEPTED offer per order,
 `active_orders`/`reserved_orders` matching the orders and offers tables,
 and no rider over capacity — without the flag those print SKIPPED, never
-passed. The report lists orders, offers, p50/p95/max from READY to
-assigned, the request count and rate, the non-2xx tally (expected ones
-separated), and every violation with order and rider ids, ending in PASS
+passed. The report lists orders, offers (the 410 bucket is the late
+accepts the API refused; naturally expired offers are counted separately),
+p50/p95/max from READY to assigned, the request count and rate with
+transport failures, the non-2xx tally (expected ones separated), and
+every violation with order and rider ids, ending in PASS
 or FAIL.
 
 ### Watching the SSE stream by hand
