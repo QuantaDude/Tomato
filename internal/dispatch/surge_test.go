@@ -1,0 +1,275 @@
+package dispatch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/quantadude/tomato/internal/surge"
+)
+
+// surgeEnv is a testEnv whose service carries surge settings and a
+// logger writing into a buffer, so the start and stop lines are
+// assertable.
+func newSurgeEnv(t *testing.T, riderCount int, surgeOn bool) (*testEnv, *bytes.Buffer) {
+	t.Helper()
+	env := newTestEnv(t, riderCount)
+	logs := &bytes.Buffer{}
+	settings := DefaultSettings()
+	settings.Surge.Enabled = surgeOn
+	env.service = NewService(env.pool, env.redis, settings, env.enqueuer,
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	return env, logs
+}
+
+// TestSurgeWidensTheSearchRingToReachRidersBeyondTheNormalOne: five
+// waiting orders with two free slots surge, and the widened ring reaches
+// a rider 6.5 km out that the normal 5 km ring would never see.
+func TestSurgeWidensTheSearchRingToReachRidersBeyondTheNormalOne(t *testing.T) {
+	env, _ := newSurgeEnv(t, 1, true)
+	rider := env.riders[0]
+	// 6.5 km east: outside the 5 km ring, inside the 8 km measurement
+	// ring and inside the widened 10 km search ring
+	env.pingRider(t, rider, 6500)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-widen-"+uuid.NewString())
+		target = order.ID
+	}
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch under surge: %v", err)
+	}
+	offers := env.offersForOrder(t, target)
+	if len(offers) != 1 || offers[0].Rider != rider.ID {
+		t.Fatalf("offers = %+v, want exactly one offer to the 6.5 km rider", offers)
+	}
+}
+
+// TestSurgeOffDispatchesOnTheNormalRingsOnly: the same geometry with the
+// switch off gives today's behaviour — the 6.5 km rider is invisible.
+func TestSurgeOffDispatchesOnTheNormalRingsOnly(t *testing.T) {
+	env, _ := newSurgeEnv(t, 1, false)
+	env.pingRider(t, env.riders[0], 6500)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-off-"+uuid.NewString())
+		target = order.ID
+	}
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch with surge off: %v", err)
+	}
+	if offers := env.offersForOrder(t, target); len(offers) != 0 {
+		t.Fatalf("offers = %+v, want none: the normal ring must not reach the rider", offers)
+	}
+}
+
+// TestSurgeNeedsWaitingBeyondTheFreeSlots: demand inside the minimum but
+// under the supply does not surge, and the nearest rider inside the
+// normal ring still gets the offer first.
+func TestSurgeNeedsWaitingBeyondTheFreeSlots(t *testing.T) {
+	env, _ := newSurgeEnv(t, 3, true)
+	// three riders of capacity 2 nearby: six free slots, so five
+	// waiting orders do not exceed the supply
+	env.pingRider(t, env.riders[0], 100)
+	env.pingRider(t, env.riders[1], 300)
+	env.pingRider(t, env.riders[2], 7000)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-balance-"+uuid.NewString())
+		target = order.ID
+	}
+
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if state.Surge || state.Waiting != 5 || state.FreeSlots != 6 {
+		t.Fatalf("state = %+v, want waiting 5 against 6 free slots and no surge", state)
+	}
+	if state.RadiusKm != 5 {
+		t.Fatalf("radius_km = %v, want the normal 5 km ring while not surging", state.RadiusKm)
+	}
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch without surge: %v", err)
+	}
+	offers := env.offersForOrder(t, target)
+	if len(offers) != 1 || offers[0].Rider != env.riders[0].ID {
+		t.Fatalf("offers = %+v, want the nearest (100 m) rider, not a wider search", offers)
+	}
+}
+
+// TestSurgeRadiusIsCappedAtMaxRadius: with no free slots at all, the
+// ratio would push the ring past the cap; a rider inside the cap is
+// still reached and one beyond it never is.
+func TestSurgeRadiusIsCappedAtMaxRadius(t *testing.T) {
+	env, _ := newSurgeEnv(t, 1, true)
+	// no rider inside the 8 km measurement ring: free slots 0
+	env.pingRider(t, env.riders[0], 9500)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-cap-"+uuid.NewString())
+		target = order.ID
+	}
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if !state.Surge || state.RadiusKm != 10 {
+		t.Fatalf("state = %+v, want surge with the radius capped at 10 km", state)
+	}
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch at the cap: %v", err)
+	}
+	if offers := env.offersForOrder(t, target); len(offers) != 1 || offers[0].Rider != env.riders[0].ID {
+		t.Fatalf("offers = %+v, want the 9.5 km rider reached by the capped ring", offers)
+	}
+}
+
+// TestSurgeIgnoresOrdersPastTheMaxWait: a stuck order past the cutoff is
+// not dispatchable demand and must not keep the restaurant surging.
+func TestSurgeIgnoresOrdersPastTheMaxWait(t *testing.T) {
+	env, _ := newSurgeEnv(t, 1, true)
+	// one fresh order is dispatched and assigned; four stale ones are
+	// past DISPATCH_MAX_WAIT and do not count as waiting demand
+	for i := 0; i < 5; i++ {
+		order := env.readyOrder(t, "surge-stale-"+uuid.NewString())
+		if i > 0 {
+			if _, err := env.pool.Exec(context.Background(),
+				`UPDATE orders SET ready_at = now() - interval '2 hours' WHERE id = $1`,
+				order.ID); err != nil {
+				t.Fatalf("age the order out of dispatch: %v", err)
+			}
+		}
+	}
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if state.Waiting != 1 || state.Surge {
+		t.Fatalf("state = %+v, want the stale four not counted and no surge", state)
+	}
+}
+
+// TestSurgeStartAndStopAreLoggedOncePerTransition: the cache folds the
+// reconciler cadence, and only a state change writes a line.
+func TestSurgeStartAndStopAreLoggedOncePerTransition(t *testing.T) {
+	env, logs := newSurgeEnv(t, 1, true)
+	restID := env.restaurant.ID
+
+	for i := 0; i < 5; i++ {
+		env.readyOrder(t, "surge-log-"+uuid.NewString())
+	}
+
+	// first measurement: demand 5 against 0 free slots, logged as started
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge started") {
+		t.Fatalf("logs = %q, want a surge started line", got)
+	}
+
+	// the cached window answers without a second line
+	logs.Reset()
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("cached measure: %v", err)
+	}
+	if got := logs.String(); got != "" {
+		t.Fatalf("cached logs = %q, want silence inside the cache window", got)
+	}
+
+	// an expired entry re-measures: same state again stays silent
+	env.service.surgeMu.Lock()
+	entry := env.service.surgeCache[restID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[restID] = entry
+	env.service.surgeMu.Unlock()
+	logs.Reset()
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("re-measure: %v", err)
+	}
+	if got := logs.String(); got != "" {
+		t.Fatalf("re-measured same state logs = %q, want no repeat line", got)
+	}
+
+	// demand drops below the minimum: the stop is logged
+	env.service.surgeMu.Lock()
+	entry = env.service.surgeCache[restID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[restID] = entry
+	env.service.surgeMu.Unlock()
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE orders SET status = 'CANCELLED' WHERE status = 'READY'`); err != nil {
+		t.Fatalf("cancel the waiting orders: %v", err)
+	}
+	logs.Reset()
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("measure after the drop: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge stopped") {
+		t.Fatalf("logs after the drop = %q, want a surge stopped line", got)
+	}
+}
+
+// TestSurgeMeasureFailedNeverFailsTheMandatoryDispatch: a broken
+// measurement only warns — the normal rings still offer to the nearest
+// rider, exactly as today.
+func TestSurgeMeasureFailedNeverFailsTheMandatoryDispatch(t *testing.T) {
+	env, logs := newSurgeEnv(t, 1, true)
+	env.pingRider(t, env.riders[0], 100)
+
+	broken := func(context.Context, *pgxpool.Pool, *goredis.Client, surge.MeasureInput, surge.Settings) (surge.State, error) {
+		return surge.State{}, errors.New("store unreachable")
+	}
+	measureSurge = broken
+	t.Cleanup(func() { measureSurge = surge.Measure })
+
+	order := env.readyOrder(t, "surge-broken-"+uuid.NewString())
+	if err := env.service.DispatchReady(context.Background(), order.ID.String()); err != nil {
+		t.Fatalf("dispatch with a failed measurement: %v", err)
+	}
+	offers := env.offersForOrder(t, order.ID)
+	if len(offers) != 1 || offers[0].Rider != env.riders[0].ID {
+		t.Fatalf("offers = %+v, want the offer to go out on the normal rings", offers)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge measurement failed") {
+		t.Fatalf("logs = %q, want the degradation warning", got)
+	}
+}
+
+// The surge measurement runs on the worker's dispatch goroutines: the
+// cache map must be safe under concurrent access.
+func TestSurgeStateIsSafeUnderConcurrency(t *testing.T) {
+	env, _ := newSurgeEnv(t, 1, true)
+	restID := env.restaurant.ID
+	for i := 0; i < 5; i++ {
+		env.readyOrder(t, "surge-race-"+uuid.NewString())
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+				t.Errorf("concurrent measure: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+}

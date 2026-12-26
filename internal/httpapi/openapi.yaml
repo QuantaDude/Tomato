@@ -455,6 +455,37 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+  /api/admin/surge:
+    get:
+      summary: The surge state measured around one point
+      description: >
+        Admin-only ops window (Step 9, DECISIONS 81): waiting READY
+        orders against the free slots of fresh, eligible riders inside
+        SURGE_RING_KM (default 8 km) around the requested point, and the
+        search radius the dispatcher would use there — the normal ring
+        while demand is inside the supply, or the widened ring capped at
+        SURGE_MAX_RADIUS_KM when waiting exceeds free slots and reaches
+        SURGE_MIN_WAITING.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lng
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200':
+          description: The measured surge state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SurgeState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { description: The measurement failed (database or location store unreachable) }
   /api/eval/actors:
     post:
       security: []
@@ -655,6 +686,25 @@ components:
           properties:
             lat: { type: number, minimum: -90, maximum: 90 }
             lng: { type: number, minimum: -180, maximum: 180 }
+    SurgeState:
+      type: object
+      description: One surge measurement around a point (DECISIONS 81)
+      required: [surge, waiting, free_slots, radius_km]
+      properties:
+        surge:
+          type: boolean
+          description: waiting > free_slots AND waiting >= SURGE_MIN_WAITING
+        waiting:
+          type: integer
+          minimum: 0
+          description: READY orders with no rider, inside the max-wait cutoff, within the ring
+        free_slots:
+          type: integer
+          minimum: 0
+          description: Sum of spare slots of fresh, eligible riders within the ring
+        radius_km:
+          type: number
+          description: The search radius — the normal ring, or the widened one during surge
     LiveRider:
       type: object
       description: The assigned rider's last known position.

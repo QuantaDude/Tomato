@@ -166,6 +166,8 @@ func NewServer(deps Dependencies) *Server {
 
 			g.With(auth.RoleGuard(auth.RoleAdmin), userLimit).
 				Get("/admin/delays", server.adminDelays)
+			g.With(auth.RoleGuard(auth.RoleAdmin), userLimit).
+				Get("/admin/surge", server.adminSurge)
 		})
 
 		// The SSE stream keeps its own chain: ?access_token= is lifted into

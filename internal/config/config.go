@@ -49,6 +49,10 @@ type Config struct {
 	RateLoginPerMin      int64
 	RateRegisterPerMin   int64
 	TrustedProxies       []netip.Prefix
+	SurgeEnabled         bool
+	SurgeRingKm          float64
+	SurgeMinWaiting      int
+	SurgeMaxRadiusKm     float64
 }
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
@@ -205,6 +209,24 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	// the Step 9 surge ring knobs (section 12, DECISIONS 81)
+	cfg.SurgeEnabled, err = strconv.ParseBool(value("SURGE_ENABLED", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("SURGE_ENABLED must be true or false: %w", err)
+	}
+	cfg.SurgeRingKm, err = parseSurgeFloat("SURGE_RING_KM", 8)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SurgeMinWaiting, err = parseSurgeInt("SURGE_MIN_WAITING", 5)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.SurgeMaxRadiusKm, err = parseSurgeFloat("SURGE_MAX_RADIUS_KM", 10)
+	if err != nil {
+		return Config{}, err
+	}
+
 	if len(cfg.JWTSecret) < 32 {
 		return Config{}, errors.New("JWT_SECRET must be at least 32 bytes")
 	}
@@ -320,6 +342,32 @@ func parseRateLimitEnv(key string, fallback int64) (int64, error) {
 		return 0, fmt.Errorf("%s must be a non-negative integer", key)
 	}
 	return limit, nil
+}
+
+// parseSurgeFloat reads one positive surge distance in kilometres.
+func parseSurgeFloat(key string, fallback float64) (float64, error) {
+	raw := value(key, "")
+	if raw == "" {
+		return fallback, nil
+	}
+	number, err := strconv.ParseFloat(raw, 64)
+	if err != nil || number <= 0 || number > 500 {
+		return 0, fmt.Errorf("%s must be kilometres between 0 and 500", key)
+	}
+	return number, nil
+}
+
+// parseSurgeInt reads one non-negative surge threshold.
+func parseSurgeInt(key string, fallback int) (int, error) {
+	raw := value(key, "")
+	if raw == "" {
+		return fallback, nil
+	}
+	number, err := strconv.Atoi(raw)
+	if err != nil || number < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	return number, nil
 }
 
 // parseTrustedProxies reads TRUSTED_PROXIES: comma-separated IPs or

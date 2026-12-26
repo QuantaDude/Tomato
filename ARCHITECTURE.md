@@ -89,6 +89,7 @@ CREATE INDEX offers_rider_status_idx
 | `POST /api/payments/webhook` | HMAC signature | |
 | `POST /api/support/ask` | customer | |
 | `GET /api/admin/delays` | admin | delay reasons for ops |
+| `GET /api/admin/surge?lat=&lng=` | admin | the surge state measured around the point |
 | `POST /api/eval/actors` | only if `EVAL_ENABLED=true` | |
 
 Order request body:
@@ -178,6 +179,8 @@ Use `asynq.Unique(5*time.Second)` to limit duplicate jobs. Correctness does not 
 Set `DelayedTaskCheckInterval: time.Second`. The asynq default is 5 s, which would make offer timeouts noticeably late.
 
 ### Offering
+
+**Surge awareness** (`SURGE_ENABLED`, DECISIONS 81) measures demand and supply inside `SURGE_RING_KM` (default 8 km) around the restaurant before the scan: `waiting` is READY orders with no rider inside the max-wait cutoff, `free_slots` the spare capacity of fresh, eligible riders in the ring. When `waiting > free_slots` and `waiting >= SURGE_MIN_WAITING` (5), the scan appends one widened ring — the normal outermost ring scaled by `waiting / max(free_slots, 1)`, capped at `SURGE_MAX_RADIUS_KM` (10) — so supply beyond the normal ring becomes reachable. The nearest-first order never changes: a wider ring only reaches riders the normal rings cannot. One measurement is cached per restaurant for the reconciler cadence, every start and stop is logged with the counters, a failed measurement warns and falls back to the normal rings, and `GET /api/admin/surge?lat=&lng=` reads the same state freshly for ops.
 
 1. **Find candidates by ring.** For each radius in `DISPATCH_RINGS_KM` (default `5`), run `GEOSEARCH` around the restaurant, nearest first, `COUNT 200`, and stop at the first ring that yields an eligible rider. If stale riders crowd live ones out of that count, `riders.Nearest` doubles it — up to 1000 — until enough live riders are found or the geo set is exhausted.
 2. **Filter.** Keep riders seen in the last 60 s (`riders:seen`), then check eligibility in SQL and keep the geo order in Go:

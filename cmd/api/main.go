@@ -18,6 +18,7 @@ import (
 	redisplatform "github.com/quantadude/tomato/internal/platform/redis"
 	"github.com/quantadude/tomato/internal/queue"
 	"github.com/quantadude/tomato/internal/support"
+	"github.com/quantadude/tomato/internal/surge"
 	"github.com/quantadude/tomato/internal/tracking"
 	"github.com/quantadude/tomato/internal/worker"
 	"github.com/quantadude/tomato/migrations"
@@ -99,6 +100,12 @@ func main() {
 		CooldownBase: cfg.IgnoreCooldownBase,
 		CooldownMax:  cfg.IgnoreCooldownMax,
 		MaxWait:      cfg.DispatchMaxWait,
+		Surge: surge.Settings{
+			Enabled:     cfg.SurgeEnabled,
+			RingKm:      cfg.SurgeRingKm,
+			MinWaiting:  cfg.SurgeMinWaiting,
+			MaxRadiusKm: cfg.SurgeMaxRadiusKm,
+		},
 	}, enqueuer, logger)
 	trackingService := tracking.NewService(db, redisClient, logger)
 

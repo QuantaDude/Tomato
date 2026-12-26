@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 	"github.com/quantadude/tomato/internal/geo"
 	"github.com/quantadude/tomato/internal/platform/postgres"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/internal/surge"
 )
 
 var (
@@ -36,6 +38,7 @@ type Settings struct {
 	CooldownBase time.Duration
 	CooldownMax  time.Duration
 	MaxWait      time.Duration
+	Surge        surge.Settings
 }
 
 // DefaultSettings matches the documented defaults, so tests and a
@@ -47,6 +50,7 @@ func DefaultSettings() Settings {
 		CooldownBase: 30 * time.Second,
 		CooldownMax:  10 * time.Minute,
 		MaxWait:      time.Hour,
+		Surge:        surge.DefaultSettings(),
 	}
 }
 
@@ -63,6 +67,21 @@ type Service struct {
 	settings Settings
 	enqueue  Enqueuer
 	log      *slog.Logger
+
+	// surgeMu guards surgeCache: the last measured state per
+	// restaurant, cached for the cacheTTL and logged on transitions
+	surgeMu    sync.Mutex
+	surgeCache map[uuid.UUID]surgeEntry
+}
+
+// surgeCacheTTL keeps one measurement per restaurant per reconciler
+// tick: the cadence the queue already asks at, so surge adds no more
+// than one extra pair of counts per restaurant per tick.
+const surgeCacheTTL = 2 * time.Second
+
+type surgeEntry struct {
+	state surge.State
+	at    time.Time
 }
 
 func NewService(db *pgxpool.Pool, redisClient *goredis.Client, settings Settings, enqueue Enqueuer, logger *slog.Logger) *Service {
@@ -80,27 +99,28 @@ func NewService(db *pgxpool.Pool, redisClient *goredis.Client, settings Settings
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{db: db, redis: redisClient, settings: settings, enqueue: enqueue, log: logger}
+	return &Service{db: db, redis: redisClient, settings: settings,
+		enqueue: enqueue, log: logger, surgeCache: map[uuid.UUID]surgeEntry{}}
 }
 
 // eligibilitySQL is section 7 step 2: availability, spare capacity, no
 // active cooldown, and not offered this order in the last 2 minutes.
 const eligibilitySQL = `
-	SELECT id FROM riders
-	 WHERE id = ANY($1) AND is_available
-	   AND active_orders + reserved_orders < capacity
-	   AND (cooldown_until IS NULL OR cooldown_until <= now())
-	   AND id NOT IN (SELECT rider_id FROM offers
-	                   WHERE order_id = $2 AND created_at > now() - interval '2 minutes')`
+        SELECT id FROM riders
+         WHERE id = ANY($1) AND is_available
+           AND active_orders + reserved_orders < capacity
+           AND (cooldown_until IS NULL OR cooldown_until <= now())
+           AND id NOT IN (SELECT rider_id FROM offers
+                           WHERE order_id = $2 AND created_at > now() - interval '2 minutes')`
 
 // reserveSQL reserves one capacity slot, repeating the eligibility
 // conditions so a rider who filled up since the candidate scan is
 // skipped instead of overbooked.
 const reserveSQL = `
-	UPDATE riders SET reserved_orders = reserved_orders + 1
-	 WHERE id = $1 AND is_available
-	   AND active_orders + reserved_orders < capacity
-	   AND (cooldown_until IS NULL OR cooldown_until <= now())`
+        UPDATE riders SET reserved_orders = reserved_orders + 1
+         WHERE id = $1 AND is_available
+           AND active_orders + reserved_orders < capacity
+           AND (cooldown_until IS NULL OR cooldown_until <= now())`
 
 // DispatchReady offers one READY order to the nearest eligible rider.
 // No rider free is not an error: the reconciler retries until one is.
@@ -113,11 +133,12 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 		return nil
 	}
 
+	var restID uuid.UUID
 	var restLat, restLng float64
 	err = s.db.QueryRow(ctx, `
-		SELECT r.lat, r.lng FROM orders o
-		JOIN restaurants r ON r.id = o.restaurant_id
-		WHERE o.id = $1`, id).Scan(&restLat, &restLng)
+                SELECT r.id, r.lat, r.lng FROM orders o
+                JOIN restaurants r ON r.id = o.restaurant_id
+                WHERE o.id = $1`, id).Scan(&restID, &restLat, &restLng)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -125,7 +146,20 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 		return fmt.Errorf("load order for dispatch: %w", err)
 	}
 
-	candidates, err := s.candidates(ctx, restLat, restLng, id)
+	// the surge ring only widens the scan when demand exceeds supply;
+	// a failed measurement must never fail the mandatory dispatch
+	rings := s.settings.Rings
+	if s.settings.Surge.Enabled {
+		state, err := s.surgeState(ctx, restID, restLat, restLng)
+		if err != nil {
+			s.log.Warn("surge measurement failed; dispatching on the normal rings",
+				"restaurant_id", restID, "error", err)
+		} else if state.Surge && state.RadiusKm > rings[len(rings)-1] {
+			rings = append(append([]float64{}, rings...), state.RadiusKm)
+		}
+	}
+
+	candidates, err := s.candidates(ctx, restLat, restLng, id, rings)
 	if err != nil {
 		return err
 	}
@@ -135,11 +169,11 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 	return s.offerTo(ctx, id, candidates)
 }
 
-// candidates runs the section 7 ring scan: nearest-first geo search per
-// ring, freshness-filtered in riders.Nearest, eligibility-filtered in
-// SQL, stopping at the first ring that yields anyone.
-func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid.UUID) ([]uuid.UUID, error) {
-	for _, ringKm := range s.settings.Rings {
+// candidates runs the section 7 ring scan over the given rings — the
+// configured ones plus a widened surge ring when surge is on — stopping
+// at the first ring that yields an eligible rider (nearest first).
+func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid.UUID, rings []float64) ([]uuid.UUID, error) {
+	for _, ringKm := range rings {
 		found, err := riders.Nearest(ctx, s.redis, lat, lng, ringKm, 200)
 		if err != nil {
 			return nil, fmt.Errorf("scan riders near the restaurant: %w", err)
@@ -178,6 +212,53 @@ func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid
 	return nil, nil
 }
 
+// measureSurge is the seam the failure tests swap: the mandatory
+// dispatch must keep offering when the bonus measurement errors.
+var measureSurge = surge.Measure
+
+// surgeState measures the restaurant's ring, cached for one cache
+// window, and logs the start and stop of every surge (DECISIONS 81).
+func (s *Service) surgeState(ctx context.Context, restaurantID uuid.UUID, lat, lng float64) (surge.State, error) {
+	s.surgeMu.Lock()
+	if entry, ok := s.surgeCache[restaurantID]; ok && time.Since(entry.at) < surgeCacheTTL {
+		s.surgeMu.Unlock()
+		return entry.state, nil
+	}
+	s.surgeMu.Unlock()
+
+	normal := s.settings.Rings[len(s.settings.Rings)-1]
+	state, err := measureSurge(ctx, s.db, s.redis, surge.MeasureInput{
+		Lat: lat, Lng: lng, NormalRadiusKm: normal, MaxWait: s.settings.MaxWait,
+	}, s.settings.Surge)
+	if err != nil {
+		return surge.State{}, err
+	}
+
+	s.surgeMu.Lock()
+	prev, had := s.surgeCache[restaurantID]
+	s.surgeCache[restaurantID] = surgeEntry{state: state, at: time.Now()}
+	s.surgeMu.Unlock()
+	if !had || prev.state.Surge != state.Surge {
+		event := "surge stopped"
+		if state.Surge {
+			event = "surge started"
+		}
+		s.log.Info(event, "restaurant_id", restaurantID,
+			"waiting", state.Waiting, "free_slots", state.FreeSlots,
+			"radius_km", state.RadiusKm)
+	}
+	return state, nil
+}
+
+// SurgeAt measures the surge state around any point, freshly: the
+// admin endpoint reads it, so a stale cache entry must never answer.
+func (s *Service) SurgeAt(ctx context.Context, lat, lng float64) (surge.State, error) {
+	normal := s.settings.Rings[len(s.settings.Rings)-1]
+	return measureSurge(ctx, s.db, s.redis, surge.MeasureInput{
+		Lat: lat, Lng: lng, NormalRadiusKm: normal, MaxWait: s.settings.MaxWait,
+	}, s.settings.Surge)
+}
+
 // offerTo reserves a slot on the first candidate that still qualifies
 // and inserts the pending offer, all under the order row lock, so two
 // dispatchers can never offer one order to two riders.
@@ -187,7 +268,7 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []u
 		var status string
 		var assigned *uuid.UUID
 		err := tx.QueryRow(ctx, `
-			SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
+                        SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
 			orderID).Scan(&status, &assigned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -200,8 +281,8 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []u
 		}
 		var pending bool
 		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM offers
-			                WHERE order_id = $1 AND status = 'PENDING')`,
+                        SELECT EXISTS (SELECT 1 FROM offers
+                                        WHERE order_id = $1 AND status = 'PENDING')`,
 			orderID).Scan(&pending); err != nil {
 			return fmt.Errorf("check pending offer: %w", err)
 		}
@@ -218,9 +299,9 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []u
 				continue
 			}
 			err = tx.QueryRow(ctx, `
-				INSERT INTO offers (order_id, rider_id, status, expires_at)
-				VALUES ($1, $2, 'PENDING', now() + $3::interval)
-				RETURNING id`,
+                                INSERT INTO offers (order_id, rider_id, status, expires_at)
+                                VALUES ($1, $2, 'PENDING', now() + $3::interval)
+                                RETURNING id`,
 				orderID, riderID, sqlSeconds(s.settings.OfferTTL)).Scan(&offerID)
 			if err != nil {
 				return fmt.Errorf("insert offer: %w", err)
@@ -269,7 +350,7 @@ func (s *Service) Accept(ctx context.Context, offerID, riderID uuid.UUID) (uuid.
 		var status string
 		var assigned *uuid.UUID
 		err := tx.QueryRow(ctx, `
-			SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
+                        SELECT status, assigned_rider_id FROM orders WHERE id = $1 FOR UPDATE`,
 			orderID).Scan(&status, &assigned)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrOrderUnavailable
@@ -297,9 +378,9 @@ func (s *Service) Accept(ctx context.Context, offerID, riderID uuid.UUID) (uuid.
 		}
 
 		tag, err := tx.Exec(ctx, `
-			UPDATE offers SET status = 'ACCEPTED', responded_at = now()
-			 WHERE id = $1 AND rider_id = $2
-			   AND status = 'PENDING' AND expires_at > now()`,
+                        UPDATE offers SET status = 'ACCEPTED', responded_at = now()
+                         WHERE id = $1 AND rider_id = $2
+                           AND status = 'PENDING' AND expires_at > now()`,
 			offerID, riderID)
 		if err != nil {
 			return fmt.Errorf("accept offer: %w", err)
@@ -309,8 +390,8 @@ func (s *Service) Accept(ctx context.Context, offerID, riderID uuid.UUID) (uuid.
 			return ErrOfferExpired
 		}
 		tag, err = tx.Exec(ctx, `
-			UPDATE orders SET assigned_rider_id = $1, updated_at = now()
-			 WHERE id = $2 AND assigned_rider_id IS NULL AND status = 'READY'`,
+                        UPDATE orders SET assigned_rider_id = $1, updated_at = now()
+                         WHERE id = $2 AND assigned_rider_id IS NULL AND status = 'READY'`,
 			riderID, orderID)
 		if err != nil {
 			return fmt.Errorf("assign order: %w", err)
@@ -319,10 +400,10 @@ func (s *Service) Accept(ctx context.Context, offerID, riderID uuid.UUID) (uuid.
 			return ErrOrderUnavailable
 		}
 		_, err = tx.Exec(ctx, `
-			UPDATE riders SET reserved_orders = reserved_orders - 1,
-			                  active_orders = active_orders + 1,
-			                  ignored_streak = 0, cooldown_until = NULL
-			 WHERE id = $1`, riderID)
+                        UPDATE riders SET reserved_orders = reserved_orders - 1,
+                                          active_orders = active_orders + 1,
+                                          ignored_streak = 0, cooldown_until = NULL
+                         WHERE id = $1`, riderID)
 		if err != nil {
 			return fmt.Errorf("move rider counters: %w", err)
 		}
@@ -363,9 +444,9 @@ func (s *Service) Expire(ctx context.Context, offerID uuid.UUID) (bool, error) {
 
 		var riderID uuid.UUID
 		err = tx.QueryRow(ctx, `
-			UPDATE offers SET status = 'EXPIRED', responded_at = now()
-			 WHERE id = $1 AND status = 'PENDING' AND expires_at <= now()
-			 RETURNING rider_id`, offerID).Scan(&riderID)
+                        UPDATE offers SET status = 'EXPIRED', responded_at = now()
+                         WHERE id = $1 AND status = 'PENDING' AND expires_at <= now()
+                         RETURNING rider_id`, offerID).Scan(&riderID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -373,11 +454,11 @@ func (s *Service) Expire(ctx context.Context, offerID uuid.UUID) (bool, error) {
 			return fmt.Errorf("expire offer: %w", err)
 		}
 		_, err = tx.Exec(ctx, `
-			UPDATE riders SET reserved_orders = reserved_orders - 1,
-			       ignored_streak = ignored_streak + 1,
-			       cooldown_until = now() + LEAST($1::interval * (ignored_streak + 1),
-			                                    $2::interval)
-			 WHERE id = $3`,
+                        UPDATE riders SET reserved_orders = reserved_orders - 1,
+                               ignored_streak = ignored_streak + 1,
+                               cooldown_until = now() + LEAST($1::interval * (ignored_streak + 1),
+                                                            $2::interval)
+                         WHERE id = $3`,
 			sqlSeconds(s.settings.CooldownBase), sqlSeconds(s.settings.CooldownMax), riderID)
 		if err != nil {
 			return fmt.Errorf("apply ignore penalty: %w", err)
@@ -418,13 +499,13 @@ type Point struct {
 // inside the 30-second window, earliest deadline first.
 func (s *Service) ListOffers(ctx context.Context, riderID uuid.UUID) ([]Offer, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT o.id, o.order_id, o.expires_at,
-		       r.lat, r.lng, ord.delivery_lat, ord.delivery_lng
-		  FROM offers o
-		  JOIN orders ord ON ord.id = o.order_id
-		  JOIN restaurants r ON r.id = ord.restaurant_id
-		 WHERE o.rider_id = $1 AND o.status = 'PENDING' AND o.expires_at > now()
-		 ORDER BY o.expires_at ASC`, riderID)
+                SELECT o.id, o.order_id, o.expires_at,
+                       r.lat, r.lng, ord.delivery_lat, ord.delivery_lng
+                  FROM offers o
+                  JOIN orders ord ON ord.id = o.order_id
+                  JOIN restaurants r ON r.id = ord.restaurant_id
+                 WHERE o.rider_id = $1 AND o.status = 'PENDING' AND o.expires_at > now()
+                 ORDER BY o.expires_at ASC`, riderID)
 	if err != nil {
 		return nil, fmt.Errorf("list rider offers: %w", err)
 	}
@@ -503,9 +584,9 @@ func (s *Service) OldestWaiting(ctx context.Context) (uuid.UUID, bool, error) {
 // runs in the worker; the enqueue's Unique window limits duplicates.
 func (s *Service) Reconcile(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, `
-		SELECT id FROM offers
-		 WHERE status = 'PENDING' AND expires_at <= now()
-		 ORDER BY order_id, id`)
+                SELECT id FROM offers
+                 WHERE status = 'PENDING' AND expires_at <= now()
+                 ORDER BY order_id, id`)
 	if err != nil {
 		return fmt.Errorf("find overdue offers: %w", err)
 	}
@@ -523,9 +604,9 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	}
 
 	rows, err = s.db.Query(ctx, `
-		SELECT id FROM orders`+waitingSQL+`
-		 ORDER BY ready_at
-		 LIMIT 500`,
+                SELECT id FROM orders`+waitingSQL+`
+                 ORDER BY ready_at
+                 LIMIT 500`,
 		sqlSeconds(s.settings.MaxWait))
 	if err != nil {
 		return fmt.Errorf("find riderless ready orders: %w", err)

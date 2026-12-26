@@ -76,6 +76,16 @@ CORS). If Redis is down the request is allowed: limiting never gates
 correctness. `X-Forwarded-For` counts only when the direct peer is in
 `TRUSTED_PROXIES` (empty by default).
 
+**Surge awareness** (`SURGE_ENABLED`, default on): before each dispatch
+scan, demand (waiting READY orders) and supply (free slots of fresh
+riders) are measured inside `SURGE_RING_KM` (8 km) around the
+restaurant. When waiting exceeds the free slots and reaches
+`SURGE_MIN_WAITING` (5), the search radius scales by waiting/free from
+the normal ring, capped at `SURGE_MAX_RADIUS_KM` (10) — the nearest
+rider still wins, but riders beyond the normal ring become reachable.
+Starts and stops are logged, and admins read the same measurement at
+`GET /api/admin/surge?lat=&lng=`.
+
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only
 fallback — hosting platforms often sit between clients and the API, and
