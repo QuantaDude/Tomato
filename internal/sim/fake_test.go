@@ -33,6 +33,7 @@ type fakeAPI struct {
 	lostDispatchSeq  int    // this order's READY creates no offer
 	neverTerminal    bool   // SSE streams never send DELIVERED, never close
 	hangReadOrderID  string // this order's GET reads never answer
+	hangTrack        bool   // the track endpoint never answers at all
 }
 
 type fakeOrder struct {
@@ -187,6 +188,11 @@ func (f *fakeAPI) handleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeAPI) handleTrack(w http.ResponseWriter, r *http.Request) {
+	if f.hangTrack {
+		// not one byte comes back: only the client's own cancel ends it
+		<-r.Context().Done()
+		return
+	}
 	id := r.PathValue("id")
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -292,6 +298,9 @@ func driveFake(t *testing.T, fake *fakeAPI, sse int, mutate func(*engine)) (int,
 	e.client.timeout = 250 * time.Millisecond
 	e.doubleCreateShare, e.doubleAcceptShare = 0, 0
 	e.replayWebhookShare, e.badSignatureShare = 0, 0
+	// the goroutine count is process-wide: engines share the test
+	// binary's goroutines here, so the leak check cannot run in-process
+	e.goroutineSlack = 1 << 30
 	if mutate != nil {
 		mutate(e)
 	}
@@ -355,6 +364,9 @@ func TestEngineFailsWhenRequestNeverAnswered(t *testing.T) {
 	if !strings.Contains(output, "transport failures 1") {
 		t.Fatalf("report does not count the hung request:\n%s", output)
 	}
+	if !strings.Contains(output, "POST /api/payments/webhook: ") {
+		t.Fatalf("transport failure detail does not name the request:\n%s", output)
+	}
 }
 
 // Fix 5: the followed stream never sends DELIVERED and never closes, so
@@ -388,5 +400,22 @@ func TestEngineFailsWhenSweepCannotCheckOrder(t *testing.T) {
 	}
 	if !strings.Contains(output, "sweep_failed") {
 		t.Fatalf("report has no sweep_failed violation:\n%s", output)
+	}
+}
+
+// A followed stream cancelled before any response is a violation:
+// nothing about that order's stream could be verified at all.
+func TestEngineFailsWhenSSEStreamCancelledBeforeResponse(t *testing.T) {
+	t.Parallel()
+	fake := newFakeAPI()
+	fake.hangTrack = true
+	defer fake.server.Close()
+
+	exit, output := driveFake(t, fake, 1, nil)
+	if exit != 1 {
+		t.Fatalf("exit = %d, want 1 on a stream cancelled before any response\n%s", exit, output)
+	}
+	if !strings.Contains(output, "sse_cancelled") {
+		t.Fatalf("report has no sse_cancelled violation:\n%s", output)
 	}
 }
