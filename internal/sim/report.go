@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,7 +30,7 @@ func (e *engine) finalChecks() int {
 
 	summary := e.dbChecks()
 
-	requests, transportFailures, byStatus := e.client.StatsSnapshot()
+	requests, transportFailures, byStatus, failureDetails := e.client.StatsSnapshot()
 	for status, split := range byStatus {
 		if status >= 500 {
 			e.tracker.UnexpectedStatus("server_error",
@@ -38,7 +39,7 @@ func (e *engine) finalChecks() int {
 	}
 	if transportFailures > 0 {
 		e.tracker.UnexpectedStatus("transport_failure",
-			fmt.Sprintf("%d requests never got a response", transportFailures))
+			transportFailureDetail(transportFailures, failureDetails))
 	}
 
 	// idle transport conns hold goroutines until they are closed: drop
@@ -79,6 +80,20 @@ func (e *engine) finalChecks() int {
 	}
 	fmt.Fprintln(e.out, "PASS")
 	return 0
+}
+
+// transportFailureDetail names the unanswered requests — method, path
+// and error — so a hung endpoint is identifiable from the report alone.
+func transportFailureDetail(count int64, details []string) string {
+	noun := "requests"
+	if count == 1 {
+		noun = "request"
+	}
+	line := fmt.Sprintf("%d %s never got a response", count, noun)
+	if len(details) > 0 {
+		line += ": " + strings.Join(details, "; ")
+	}
+	return line
 }
 
 // sweepOrders re-reads every order as its customer, concurrently, and

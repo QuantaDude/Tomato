@@ -46,6 +46,11 @@ func (e *engine) followStream(ctx context.Context, handle *orderHandle) {
 		if ctx.Err() == nil {
 			e.tracker.UnexpectedStatus("sse_failed",
 				fmt.Sprintf("order %s: opening the track stream failed: %v", handle.id, err))
+		} else {
+			// cancelled before any response: nothing about this order's
+			// stream could be verified, so the run fails closed here too
+			e.tracker.UnexpectedStatus("sse_cancelled",
+				fmt.Sprintf("order %s: track stream cancelled before any response", handle.id))
 		}
 		return
 	}

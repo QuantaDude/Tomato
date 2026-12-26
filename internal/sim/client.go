@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +22,10 @@ import (
 // (offers, orders, pings) after a transport error with no response:
 // a network flake is not an API invariant, statuses never retry.
 const maxTransportRetries = 2
+
+// maxTransportFailureDetails is how many unanswered requests the report
+// lists by method and path; the count itself is unbounded.
+const maxTransportFailureDetails = 10
 
 // Actor is one provisioned eval account.
 type Actor struct {
@@ -100,6 +106,7 @@ type Stats struct {
 	mu        sync.Mutex
 	requests  int64
 	transport int
+	failures  []string // first unanswered requests, capped, for the report
 	byStatus  map[int]*statusSplit
 }
 
@@ -112,21 +119,38 @@ func newStats() *Stats {
 	return &Stats{byStatus: map[int]*statusSplit{}}
 }
 
-func (s *Stats) transportFailure() {
+// transportFailure counts one unanswered request and keeps its method,
+// path and error for the report, up to the cap.
+func (s *Stats) transportFailure(method, path string, err error) {
 	s.mu.Lock()
 	s.transport++
+	if len(s.failures) < maxTransportFailureDetails {
+		s.failures = append(s.failures, fmt.Sprintf("%s %s: %v", method, path, transportCause(err)))
+	}
 	s.mu.Unlock()
 }
 
-// snapshot copies the tallies; observe happens under the lock already.
-func (s *Stats) snapshot() (requests, transportFailures int64, byStatus map[int]statusSplit) {
+// transportCause unwraps the url.Error wrapper: the report already
+// names the path, so only the underlying error is worth listing.
+func transportCause(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+// snapshot copies the tallies and the failure details; observe happens
+// under the lock already.
+func (s *Stats) snapshot() (requests, transportFailures int64, byStatus map[int]statusSplit, failures []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byStatus = make(map[int]statusSplit, len(s.byStatus))
 	for code, split := range s.byStatus {
 		byStatus[code] = *split
 	}
-	return s.requests, int64(s.transport), byStatus
+	failures = append(failures, s.failures...)
+	return s.requests, int64(s.transport), byStatus, failures
 }
 
 func (s *Stats) observe(status int, expected bool) {
@@ -190,7 +214,7 @@ func (c *Client) once(ctx context.Context, method, path, token string, body []by
 func (c *Client) do(ctx context.Context, method, path, token string, body []byte, expected bool, headers map[string]string) (int, []byte, http.Header, error) {
 	status, payload, header, err := c.once(ctx, method, path, token, body, headers)
 	if err != nil && status == 0 && ctx.Err() == nil {
-		c.stats.transportFailure()
+		c.stats.transportFailure(method, path, err)
 	}
 	if err == nil {
 		c.stats.observe(status, expected)
@@ -214,7 +238,7 @@ func (c *Client) doRetry(ctx context.Context, method, path, token string, body [
 		// a response was received or the run is over: never retry those
 		if status != 0 || attempt == maxTransportRetries || ctx.Err() != nil {
 			if status == 0 && ctx.Err() == nil {
-				c.stats.transportFailure()
+				c.stats.transportFailure(method, path, err)
 			}
 			return status, payload, header, err
 		}
@@ -343,7 +367,7 @@ func (c *Client) AcceptOffer(ctx context.Context, token, riderID, offerID string
 
 // Track opens the SSE stream with a plain bearer header. The body
 // belongs to the caller and carries no per-request deadline; a connect
-// that never gets a response still counts as a transport failure.
+// that never answers while the run lives is a transport failure.
 func (c *Client) Track(ctx context.Context, token, orderID string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.base+"/api/orders/"+orderID+"/track", nil)
@@ -355,7 +379,7 @@ func (c *Client) Track(ctx context.Context, token, orderID string) (*http.Respon
 	response, err := c.http.Do(request)
 	if err != nil {
 		if ctx.Err() == nil {
-			c.stats.transportFailure()
+			c.stats.transportFailure(http.MethodGet, "/api/orders/"+orderID+"/track", err)
 		}
 		return nil, err
 	}
@@ -369,8 +393,9 @@ func (c *Client) CloseIdleConnections() {
 	c.http.CloseIdleConnections()
 }
 
-// StatsSnapshot exposes the tallies for the report.
-func (c *Client) StatsSnapshot() (int64, int64, map[int]statusSplit) {
-	requests, failures, byStatus := c.stats.snapshot()
-	return requests, failures, byStatus
+// StatsSnapshot exposes the tallies and the first failure details for
+// the report.
+func (c *Client) StatsSnapshot() (int64, int64, map[int]statusSplit, []string) {
+	requests, failures, byStatus, details := c.stats.snapshot()
+	return requests, failures, byStatus, details
 }
