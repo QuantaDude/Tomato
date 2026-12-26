@@ -1,0 +1,172 @@
+package sim
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// The step's own requirement: feed the tracker a double assignment and
+// an over-capacity rider and confirm both are caught.
+func TestTrackerCatchesDoubleAssignment(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.OfferAccepted("order-1", "rider-a", time.Now())
+	tracker.OfferAccepted("order-1", "rider-b", time.Now())
+
+	violations := tracker.Violations()
+	if len(violations) != 1 {
+		t.Fatalf("violations = %d, want 1", len(violations))
+	}
+	detail := violations[0].String()
+	for _, want := range []string{"order-1", "rider-a", "rider-b"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("violation %q does not name %s", detail, want)
+		}
+	}
+}
+
+// The same rider accepting twice is one assignment, not a violation.
+func TestTrackerSameRiderTwiceIsOneAssignment(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.OfferAccepted("order-1", "rider-a", time.Now())
+	tracker.OfferAccepted("order-1", "rider-a", time.Now())
+
+	if got := len(tracker.Violations()); got != 0 {
+		t.Fatalf("violations = %d, want 0", got)
+	}
+	if rider, ok := tracker.AcceptingRider("order-1"); !ok || rider != "rider-a" {
+		t.Fatalf("accepting rider = %q %v, want rider-a", rider, ok)
+	}
+}
+
+// The step's own requirement: an over-capacity rider must be caught.
+func TestTrackerCatchesOverCapacityRider(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.HeldAcquired("rider-a", "order-1")
+	tracker.HeldAcquired("rider-a", "order-2")
+	tracker.HeldAcquired("rider-a", "order-3")
+
+	violations := tracker.Violations()
+	if len(violations) != 1 {
+		t.Fatalf("violations = %d, want 1", len(violations))
+	}
+	detail := violations[0].String()
+	for _, want := range []string{"rider-a", "order-3", "capacity 2"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("violation %q does not name %q", detail, want)
+		}
+	}
+}
+
+// Releasing just before DELIVERED means capacity counts never fake a
+// failure: acquire 2, release 1, acquire again and stay at the limit.
+func TestTrackerReleaseBeforeDeliveredAvoidsFalsePositive(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.HeldAcquired("rider-a", "order-1")
+	tracker.HeldAcquired("rider-a", "order-2")
+	// the DELIVERED request for order-2 is about to go out
+	tracker.HeldReleasing("rider-a", "order-2")
+	tracker.HeldAcquired("rider-a", "order-3")
+
+	if got := len(tracker.Violations()); got != 0 {
+		t.Fatalf("violations = %d, want 0 (held stays at capacity)", got)
+	}
+}
+
+// A paid order that never reaches DELIVERED is a violation and a stuck
+// count in the report.
+func TestTrackerPaidNotDeliveredIsAViolation(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	tracker.OrderCreated("order-1")
+	tracker.OrderPaid("order-1")
+
+	created, paid, _, delivered, stuck, _ := tracker.Finalize()
+	if created != 1 || paid != 1 || delivered != 0 || stuck != 1 {
+		t.Fatalf("counters = created %d paid %d delivered %d stuck %d, want 1 1 0 1",
+			created, paid, delivered, stuck)
+	}
+	if got := len(tracker.Violations()); got != 1 {
+		t.Fatalf("violations = %d, want 1", got)
+	}
+	if !strings.Contains(tracker.Violations()[0].String(), "order-1") {
+		t.Fatalf("violation does not name the order")
+	}
+}
+
+// Latencies come out sorted so the percentiles answer in order.
+func TestTrackerLatenciesSortedAndPercentile(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+	base := time.Now()
+	for i, order := range []string{"a", "b", "c"} {
+		tracker.OrderReady(order, base)
+		tracker.OfferAccepted(order, "rider-1", base.Add(time.Duration(i+1)*time.Second))
+	}
+	_, _, _, _, _, latencies := tracker.Finalize()
+	if len(latencies) != 3 {
+		t.Fatalf("latencies = %v, want 3 entries", latencies)
+	}
+	if latencies[0] != time.Second || Percentile(latencies, 0.5) != 2*time.Second {
+		t.Fatalf("latencies = %v, want 1s 2s 3s sorted", latencies)
+	}
+}
+
+// Config parsing: defaults, the webhook secret fallback chain, and the
+// guards the engine depends on.
+func TestParseFlagsDefaultsAndSecretChain(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseFlags(nil, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("ParseFlags(): %v", err)
+	}
+	if cfg.Riders != 100 || cfg.Orders != 200 || cfg.Duration != 2*time.Minute ||
+		cfg.Timeout != 10*time.Minute || cfg.Capacity != 2 ||
+		cfg.Restaurants != 10 || cfg.Customers != 50 ||
+		cfg.IgnoreRate != 0.1 || cfg.LateRate != 0.05 || cfg.SSE != 10 {
+		t.Fatalf("defaults drifted: %+v", cfg)
+	}
+	if cfg.WebhookSecret != DefaultWebhookSecret {
+		t.Fatalf("secret = %q, want the development default", cfg.WebhookSecret)
+	}
+
+	cfg, err = ParseFlags([]string{"--webhook-secret", "flag-secret"},
+		func(string) string { return "" })
+	if err != nil || cfg.WebhookSecret != "flag-secret" {
+		t.Fatalf("flag secret: %v %q", err, cfg.WebhookSecret)
+	}
+
+	cfg, err = ParseFlags(nil, func(key string) string {
+		if key == "WEBHOOK_SECRET" {
+			return "env-secret"
+		}
+		return ""
+	})
+	if err != nil || cfg.WebhookSecret != "env-secret" {
+		t.Fatalf("env secret: %v %q", err, cfg.WebhookSecret)
+	}
+
+	if _, err := ParseFlags([]string{"--timeout", "1m", "--duration", "2m"},
+		func(string) string { return "" }); err == nil {
+		t.Fatal("timeout below duration must be refused")
+	}
+	if _, err := ParseFlags([]string{"--sse", "20", "--orders", "10"},
+		func(string) string { return "" }); err == nil {
+		t.Fatal("sse above orders must be refused")
+	}
+}
+
+// The seed resolves deterministically: 0 draws one, a given one stays.
+func TestResolveSeed(t *testing.T) {
+	t.Parallel()
+	if resolveSeed(0) == resolveSeed(0) {
+		t.Fatal("seed 0 must resolve to distinct random values")
+	}
+	if resolveSeed(42) != 42 {
+		t.Fatalf("resolveSeed(42) = %d, want 42", resolveSeed(42))
+	}
+}
