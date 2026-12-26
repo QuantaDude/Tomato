@@ -330,7 +330,10 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         '200':
-          description: Offer accepted; the body is the assigned order
+          description: >
+            Offer accepted; the body is the assigned order with its stop
+            sequence — the accepting rider reads the full route they now
+            carry, so more than two stops means the order is batched.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -660,6 +663,35 @@ components:
         ready_at: { type: [string, 'null'], format: date-time }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        stops:
+          type: array
+          description: >
+            The assigned rider's planned stop sequence (Step 9 batching,
+            DECISIONS 82-84): the order responses, the status-change echo
+            and the accept echo carry it. Riders and admins see every
+            stop in full; customers and restaurants see only their own
+            stops, each with how many stops come first — never another
+            order's id or coordinates. Unassigned and terminal orders
+            carry none.
+          items: { $ref: '#/components/schemas/StopView' }
+    StopView:
+      type: object
+      description: >
+        One stop of the rider's sequence. The full view (riders and
+        admins) carries order_id, lat and lng; the redacted view
+        (customers and restaurants) carries only the kind, how many
+        stops come first and the arrival estimate.
+      required: [kind, stops_before, eta]
+      properties:
+        kind: { type: string, enum: [pickup, drop] }
+        order_id: { type: string, format: uuid }
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+        stops_before:
+          type: integer
+          minimum: 0
+          description: How many stops of the full sequence come before this one
+        eta: { type: string, format: date-time }
     OrderItem:
       type: object
       required: [name, qty, price]

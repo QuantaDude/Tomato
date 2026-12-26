@@ -28,6 +28,7 @@ type Tracker struct {
 	acceptedBy map[string]string    // orderID -> riderID that got the 200
 	assignedAt map[string]time.Time // orderID -> first 200 accept time
 	held       map[string]int       // riderID -> live held orders
+	batched    int                  // accepts whose route carried another order
 	readyAt    map[string]time.Time
 	paid       map[string]bool
 	created    map[string]bool
@@ -69,6 +70,20 @@ func (t *Tracker) Violations() []Violation {
 
 // OfferAccepted records a 200 accept for (order, rider). A second,
 // different rider on the same order is the double assignment.
+// BatchedAccept counts one accept carrying another order's stops.
+func (t *Tracker) BatchedAccept() {
+	t.mu.Lock()
+	t.batched++
+	t.mu.Unlock()
+}
+
+// Batched answers how many accepted orders shared their rider's route.
+func (t *Tracker) Batched() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.batched
+}
+
 func (t *Tracker) OfferAccepted(orderID, riderID string, at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

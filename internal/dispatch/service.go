@@ -39,6 +39,7 @@ type Settings struct {
 	CooldownMax  time.Duration
 	MaxWait      time.Duration
 	Surge        surge.Settings
+	Batching     Batching
 }
 
 // DefaultSettings matches the documented defaults, so tests and a
@@ -51,6 +52,7 @@ func DefaultSettings() Settings {
 		CooldownMax:  10 * time.Minute,
 		MaxWait:      time.Hour,
 		Surge:        surge.DefaultSettings(),
+		Batching:     DefaultBatching(),
 	}
 }
 
@@ -134,11 +136,12 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 	}
 
 	var restID uuid.UUID
-	var restLat, restLng float64
+	var restLat, restLng, dropLat, dropLng float64
 	err = s.db.QueryRow(ctx, `
-                SELECT r.id, r.lat, r.lng FROM orders o
-                JOIN restaurants r ON r.id = o.restaurant_id
-                WHERE o.id = $1`, id).Scan(&restID, &restLat, &restLng)
+                SELECT r.id, r.lat, r.lng, o.delivery_lat, o.delivery_lng
+                  FROM orders o
+                  JOIN restaurants r ON r.id = o.restaurant_id
+                 WHERE o.id = $1`, id).Scan(&restID, &restLat, &restLng, &dropLat, &dropLng)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -166,7 +169,8 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 	if len(candidates) == 0 {
 		return nil
 	}
-	return s.offerTo(ctx, id, candidates)
+	batch, normal := s.orderCandidates(ctx, candidates, restLat, restLng, dropLat, dropLng)
+	return s.offerTo(ctx, id, batch, normal)
 }
 
 // candidates runs the section 7 ring scan over the given rings — the
@@ -259,10 +263,11 @@ func (s *Service) SurgeAt(ctx context.Context, lat, lng float64) (surge.State, e
 	}, s.settings.Surge)
 }
 
-// offerTo reserves a slot on the first candidate that still qualifies
-// and inserts the pending offer, all under the order row lock, so two
-// dispatchers can never offer one order to two riders.
-func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []uuid.UUID) error {
+// offerTo reserves a slot on the first qualifying candidate and
+// inserts the pending offer under the order row lock, so two
+// dispatchers never offer one order to two riders.
+func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
+	batch []batchCandidate, candidates []uuid.UUID) error {
 	var offerID uuid.UUID
 	err := postgres.WithTx(ctx, s.db, func(ctx context.Context, tx pgx.Tx) error {
 		var status string
@@ -290,13 +295,13 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []u
 			return nil
 		}
 
-		for _, riderID := range candidates {
+		insertOffer := func(riderID uuid.UUID) (bool, error) {
 			tag, err := tx.Exec(ctx, reserveSQL, riderID)
 			if err != nil {
-				return fmt.Errorf("reserve rider slot: %w", err)
+				return false, fmt.Errorf("reserve rider slot: %w", err)
 			}
 			if tag.RowsAffected() != 1 {
-				continue
+				return false, nil
 			}
 			err = tx.QueryRow(ctx, `
                                 INSERT INTO offers (order_id, rider_id, status, expires_at)
@@ -304,9 +309,28 @@ func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID, candidates []u
                                 RETURNING id`,
 				orderID, riderID, sqlSeconds(s.settings.OfferTTL)).Scan(&offerID)
 			if err != nil {
-				return fmt.Errorf("insert offer: %w", err)
+				return false, fmt.Errorf("insert offer: %w", err)
 			}
-			return nil
+			return true, nil
+		}
+		for _, candidate := range batch {
+			// re-check inside the transaction: the first order may
+			// have been picked up since the candidates were built
+			if !stillHeldReady(ctx, tx, candidate.held, candidate.rider) {
+				continue
+			}
+			if offered, err := insertOffer(candidate.rider); err != nil {
+				return err
+			} else if offered {
+				return nil
+			}
+		}
+		for _, riderID := range candidates {
+			if offered, err := insertOffer(riderID); err != nil {
+				return err
+			} else if offered {
+				return nil
+			}
 		}
 		return nil
 	})

@@ -56,20 +56,28 @@ func (f *fakeEnqueuer) snapshot() (dispatched, expiries []string) {
 // testEnv owns one dispatch service over a real Postgres and Redis,
 // with actors created through the real auth service.
 type testEnv struct {
-	pool       *pgxpool.Pool
-	redis      *goredis.Client
-	service    *Service
-	enqueuer   *fakeEnqueuer
-	orders     *orders.Service
-	customer   auth.Actor
-	restaurant auth.Actor
-	riders     []auth.Actor
+	pool        *pgxpool.Pool
+	redis       *goredis.Client
+	service     *Service
+	enqueuer    *fakeEnqueuer
+	orders      *orders.Service
+	customer    auth.Actor
+	restaurant  auth.Actor
+	restaurants []auth.Actor
+	riders      []auth.Actor
 }
 
 // newTestEnv runs in a throwaway PostgreSQL schema beside the package's own
 // flushed Redis db (default 11; httpapi 13, worker 12, seed 15): the reconciler
 // enqueues every riderless READY order it can see, so leftovers must not exist.
 func newTestEnv(t *testing.T, riderCount int) *testEnv {
+	t.Helper()
+	return newTestEnvWith(t, riderCount, 1)
+}
+
+// newTestEnvWith provisions a configurable restaurant count: the
+// batching tests pair orders across two kitchens.
+func newTestEnvWith(t *testing.T, riderCount, restaurantCount int) *testEnv {
 	t.Helper()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
@@ -139,7 +147,7 @@ func newTestEnv(t *testing.T, riderCount int) *testEnv {
 		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
 	})
 	actors, err := provisioner.CreateActors(context.Background(), auth.ActorsInput{
-		Riders: riderCount, Restaurants: 1, Customers: 1,
+		Riders: riderCount, Restaurants: restaurantCount, Customers: 1,
 		Lat: 28.61, Lng: 77.20, RiderCapacity: 2,
 	})
 	if err != nil {
@@ -148,14 +156,15 @@ func newTestEnv(t *testing.T, riderCount int) *testEnv {
 
 	enqueuer := &fakeEnqueuer{}
 	return &testEnv{
-		pool:       pool,
-		redis:      redisClient,
-		service:    NewService(pool, redisClient, DefaultSettings(), enqueuer, nil),
-		enqueuer:   enqueuer,
-		orders:     orders.NewService(pool),
-		customer:   actors.Customers[0],
-		restaurant: actors.Restaurants[0],
-		riders:     actors.Riders,
+		pool:        pool,
+		redis:       redisClient,
+		service:     NewService(pool, redisClient, DefaultSettings(), enqueuer, nil),
+		enqueuer:    enqueuer,
+		orders:      orders.NewService(pool),
+		customer:    actors.Customers[0],
+		restaurant:  actors.Restaurants[0],
+		restaurants: actors.Restaurants,
+		riders:      actors.Riders,
 	}
 }
 

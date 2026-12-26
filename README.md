@@ -54,8 +54,9 @@ choices: `PAYMENT_PENDING`, `RESTAURANT_SLOW_TO_ACCEPT`,
 bounded to 100 rows.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
 manual suite (`test/manual/`). Step 8's simulator (`cmd/simulator`,
-`make simulate`) drives the whole API under load with injected failures;
-the remaining milestone entry is the Step 9 bonus.
+`make simulate`) drives the whole API under load with injected failures,
+and reports how many orders rode a shared route. All nine milestone
+steps are done, bonus features included (see below).
 
 ## Bonus features (Step 9)
 
@@ -85,6 +86,19 @@ the normal ring, capped at `SURGE_MAX_RADIUS_KM` (10) — the nearest
 rider still wins, but riders beyond the normal ring become reachable.
 Starts and stops are logged, and admins read the same measurement at
 `GET /api/admin/surge?lat=&lng=`.
+
+**Batching** (`BATCHING_ENABLED`, default on): a rider holding exactly
+one accepted, not-yet-picked-up order is offered the next order first
+when both kitchens are within 500 m, both drops within 2 km, and
+neither order's ETA grows by more than 8 minutes on the shared route —
+even if a nearer free rider is idle. The pairing is re-checked inside
+the offer transaction, so a first order picked up meanwhile loses the
+preference without losing the rider's distance-ordered turn. The order
+response carries the stop sequence: riders and admins see the full
+route, customers and restaurants only their own stops with how many
+come first — never another order's id or coordinates — and every ETA
+(REST, SSE and support) follows the same sequence, before pickup
+included. Cancelling or delivering either order updates the sequence.
 
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only

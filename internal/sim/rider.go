@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -148,7 +149,7 @@ func (e *engine) acceptOffer(ctx context.Context, r *simRider, entry *seenOffer)
 		}
 		return
 	}
-	code, _, err := e.client.AcceptOffer(ctx, r.token, r.id, entry.offerID, false)
+	code, body, err := e.client.AcceptOffer(ctx, r.token, r.id, entry.offerID, false)
 	if err != nil || ctx.Err() != nil {
 		return
 	}
@@ -158,7 +159,24 @@ func (e *engine) acceptOffer(ctx context.Context, r *simRider, entry *seenOffer)
 				entry.orderID, r.id, code))
 		return
 	}
+	e.countBatched(body)
 	e.recordAssignment(ctx, entry, r)
+}
+
+// countBatched reads the accept echo's stop sequence: more than two
+// stops means the rider now carries another order's trip too.
+func (e *engine) countBatched(body []byte) {
+	var view struct {
+		Stops []struct {
+			Kind string `json:"kind"`
+		} `json:"stops"`
+	}
+	if err := json.Unmarshal(body, &view); err != nil {
+		return
+	}
+	if len(view.Stops) > 2 {
+		e.tracker.BatchedAccept()
+	}
 }
 
 // recordAssignment counts one 200 accept: the tracker's per-(order,

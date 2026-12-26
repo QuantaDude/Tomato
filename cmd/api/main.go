@@ -106,6 +106,12 @@ func main() {
 			MinWaiting:  cfg.SurgeMinWaiting,
 			MaxRadiusKm: cfg.SurgeMaxRadiusKm,
 		},
+		Batching: dispatch.Batching{
+			Enabled:     cfg.BatchingEnabled,
+			RestaurantM: cfg.BatchRestaurantM,
+			DropM:       cfg.BatchDropM,
+			ETAMax:      cfg.BatchETAMax,
+		},
 	}, enqueuer, logger)
 	trackingService := tracking.NewService(db, redisClient, logger)
 

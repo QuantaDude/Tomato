@@ -214,6 +214,8 @@ Idle time never beats distance by much, because M4 says "nearest". Take the near
 
 The cap matters because `idle_since` is not reset when a rider comes online, so someone who reopened the app after hours is not treated as infinitely deserving. Leave the band off until the core dispatch tests pass, then enable it for the demo.
 
+**Batching** (`BATCHING_ENABLED`, DECISIONS 82-84) reorders the candidates before the reservation: a rider holding exactly one accepted, not-yet-picked-up order — same kitchen within 500 m (`BATCHING_RESTAURANT_M`), drops within 2 km (`BATCHING_DROP_M`), neither order's drop ETA growing past 8 minutes (`BATCHING_ETA_MAX`) on the shared route — is offered first, ahead of nearer free riders. The rider still sits inside the dispatch radius and passes the same eligibility filter; the offer still reserves through the same conditional `UPDATE` under the order lock, with the first order's row re-read under that lock so a pickup that happened meanwhile demotes the rider back to their distance-ordered slot. The shared route is FIFO: pickups of the pending orders in accept order, then drops in pickup order. The order responses carry the stop sequence — the rider and admin see it in full; the customer and restaurant see only their own stops with `stops_before` and the arrival estimate — and every ETA (REST, SSE and support) follows that same sequence, before pickup included, which replaces decision 61's single-order limitation. Cancelling or delivering either order updates the sequence and the ETA on the next read.
+
 ### Accepting
 
 Read the offer's `order_id`, then run one transaction:

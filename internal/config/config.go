@@ -53,6 +53,10 @@ type Config struct {
 	SurgeRingKm          float64
 	SurgeMinWaiting      int
 	SurgeMaxRadiusKm     float64
+	BatchingEnabled      bool
+	BatchRestaurantM     float64
+	BatchDropM           float64
+	BatchETAMax          time.Duration
 }
 
 // Fallbacks used when the operator does not set ADMIN_* env vars.
@@ -223,6 +227,24 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.SurgeMaxRadiusKm, err = parseSurgeFloat("SURGE_MAX_RADIUS_KM", 10)
+	if err != nil {
+		return Config{}, err
+	}
+
+	// the Step 9 batching thresholds (section 12, DECISIONS 82)
+	cfg.BatchingEnabled, err = strconv.ParseBool(value("BATCHING_ENABLED", "true"))
+	if err != nil {
+		return Config{}, fmt.Errorf("BATCHING_ENABLED must be true or false: %w", err)
+	}
+	cfg.BatchRestaurantM, err = parseSurgeFloat("BATCHING_RESTAURANT_M", 500)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.BatchDropM, err = parseSurgeFloat("BATCHING_DROP_M", 2000)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.BatchETAMax, err = parseDurationEnv("BATCHING_ETA_MAX", 8*time.Minute)
 	if err != nil {
 		return Config{}, err
 	}

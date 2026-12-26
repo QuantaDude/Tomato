@@ -208,7 +208,8 @@ func (s *Server) getOrder(w http.ResponseWriter, r *http.Request) {
 	case !orders.CanView(&order, claims.Role, actorID):
 		writeError(w, r, http.StatusForbidden, "forbidden", "this order is not yours to view", nil)
 	default:
-		writeJSON(w, http.StatusOK, order)
+		// the stop sequence rides along, redacted by the reading role
+		s.writeOrderView(w, r, order, claims.Role)
 	}
 }
 
@@ -270,7 +271,7 @@ func (s *Server) changeOrderStatus(w http.ResponseWriter, r *http.Request) {
 		// the stream side learns the new status through pub/sub; a lost
 		// publish is covered by each stream's periodic re-read
 		s.publishOrderStatus(r.Context(), order)
-		writeJSON(w, http.StatusOK, order)
+		s.writeOrderView(w, r, order, claims.Role)
 	}
 }
 

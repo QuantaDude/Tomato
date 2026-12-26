@@ -14,6 +14,7 @@ import (
 
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/internal/route"
 )
 
 // ErrNotConfigured answers a stream request when the service was built
@@ -81,13 +82,13 @@ func (s *Service) Open(ctx context.Context, orderID uuid.UUID) (*Stream, *Event,
 				"order_id", orderID, "error", err)
 		}
 	}
-	// the snapshot prices the picked-up route through any earlier stop
-	// the rider still carries; a failed read degrades to the direct leg
-	stream.stops, err = s.batchedStops(ctx, order)
+	// the snapshot prices the route the rider carries; a failed read
+	// degrades to the solo route (DECISIONS 82)
+	stream.route, err = s.riderRoute(ctx, order.AssignedRiderID)
 	if err != nil {
-		s.log.Error("read the rider's earlier stops",
+		s.log.Error("read the rider's route",
 			"order_id", orderID, "error", err)
-		stream.stops = nil
+		stream.route = nil
 	}
 	snapshot, err := stream.snapshotEvent()
 	if err != nil {
@@ -113,67 +114,109 @@ func (s *Service) pickup(ctx context.Context, restaurantID uuid.UUID) (orders.Dr
 }
 
 // ETA prices one order exactly as the stream's snapshot would: the
-// same pickup, position and carried-stops reads feed the same eta().
-// Support's get_eta calls it, so estimates agree with the stream.
+// same pickup, position and route reads feed the same eta(). Support's
+// get_eta calls it, so estimates agree with the stream.
 func (s *Service) ETA(ctx context.Context, order orders.Order) (time.Time, bool) {
 	pickup, err := s.pickup(ctx, order.RestaurantID)
 	if err != nil {
 		return time.Time{}, false
 	}
-	// a failed stops read degrades to the direct leg, the stream's shape
-	stops, err := s.batchedStops(ctx, order)
+	// a failed route read degrades to the solo route, the stream's shape
+	held, err := s.riderRoute(ctx, order.AssignedRiderID)
 	if err != nil {
-		stops = nil
+		held = nil
 	}
 	pos := s.position(ctx, order.AssignedRiderID)
-	return eta(order, pickup, pos, stops, time.Now())
+	return eta(order, pickup, pos, held, time.Now())
 }
 
-// batchedStops returns the earlier stops of a picked-up order (in
-// serving order, DECISIONS 61): the rider's other undelivered picked-up
-// orders picked up earlier. The order's own row ends the prefix.
-func (s *Service) batchedStops(ctx context.Context, order orders.Order) ([]orders.Drop, error) {
-	if order.AssignedRiderID == nil || order.Status != orders.StatusPickedUp {
+// Stops is the assigned rider's full planned sequence with arrival
+// estimates — the REST order view renders it, redacted by role there.
+// An unassigned or terminal order has no sequence to report.
+func (s *Service) Stops(ctx context.Context, order orders.Order) ([]route.Stop, error) {
+	if order.AssignedRiderID == nil ||
+		order.Status == orders.StatusDelivered || order.Status == orders.StatusCancelled {
+		return nil, nil
+	}
+	pickup, err := s.pickup(ctx, order.RestaurantID)
+	if err != nil {
+		return nil, err
+	}
+	held, err := s.riderRoute(ctx, order.AssignedRiderID)
+	if err != nil {
+		return nil, err
+	}
+	pos := s.position(ctx, order.AssignedRiderID)
+	held = withOwn(order, pickup, held)
+	return route.Plan(routeOrigin(pos, held, pickup), DefaultPickupTime, held, time.Now()), nil
+}
+
+// riderRoute returns what the assigned rider still carries, in route
+// terms: both trip ends, whether the food is collected, and the seq
+// key — pickup time when picked up, else accept time (DECISIONS 82).
+func (s *Service) riderRoute(ctx context.Context, riderID *uuid.UUID) ([]route.Order, error) {
+	if riderID == nil {
 		return nil, nil
 	}
 	if s.db == nil {
-		// an unconfigured database is a failed read, not "no stops":
-		// the caller must keep the stops it already has
+		// an unconfigured database is a failed read, not "no route":
+		// the caller must keep the route it already has
 		return nil, ErrNotConfigured
 	}
 	rows, err := s.db.Query(ctx, `
-                SELECT o.id, o.delivery_lat, o.delivery_lng
-                  FROM orders o
-                  JOIN order_events e ON e.order_id = o.id
-                   AND e.event_type = 'status_changed' AND e.payload->>'to' = 'PICKED_UP'
-                 WHERE o.assigned_rider_id = $1 AND o.status = 'PICKED_UP'
-                 ORDER BY e.created_at, o.id`, *order.AssignedRiderID)
+		SELECT o.id, r.lat, r.lng, o.delivery_lat, o.delivery_lng,
+		       (SELECT e.created_at FROM order_events e
+		         WHERE e.order_id = o.id AND e.event_type = 'status_changed'
+		           AND e.payload->>'to' = 'PICKED_UP' LIMIT 1),
+		       of.responded_at
+		  FROM orders o
+		  JOIN restaurants r ON r.id = o.restaurant_id
+		  LEFT JOIN offers of ON of.order_id = o.id AND of.rider_id = $1
+		                       AND of.status = 'ACCEPTED'
+		 WHERE o.assigned_rider_id = $1
+		   AND o.status IN ('READY', 'PICKED_UP')
+		 ORDER BY COALESCE((SELECT e.created_at FROM order_events e
+		                     WHERE e.order_id = o.id AND e.event_type = 'status_changed'
+		                       AND e.payload->>'to' = 'PICKED_UP' LIMIT 1),
+		                  of.responded_at), o.id`, *riderID)
 	if err != nil {
-		return nil, fmt.Errorf("load the rider's carried orders: %w", err)
+		return nil, fmt.Errorf("load the rider's route: %w", err)
 	}
-	type carried struct {
-		ID          uuid.UUID
-		DeliveryLat float64
-		DeliveryLng float64
+	type routeRow struct {
+		ID         uuid.UUID
+		RestLat    float64
+		RestLng    float64
+		DropLat    float64
+		DropLng    float64
+		PickedAt   *time.Time
+		AcceptedAt *time.Time
 	}
-	withRider, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (carried, error) {
-		var c carried
-		err := row.Scan(&c.ID, &c.DeliveryLat, &c.DeliveryLng)
-		return c, err
+	scanned, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (routeRow, error) {
+		var r routeRow
+		err := row.Scan(&r.ID, &r.RestLat, &r.RestLng, &r.DropLat, &r.DropLng,
+			&r.PickedAt, &r.AcceptedAt)
+		return r, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("collect the rider's carried orders: %w", err)
+		return nil, fmt.Errorf("collect the rider's route: %w", err)
 	}
-	stops := make([]orders.Drop, 0, len(withRider))
-	for _, c := range withRider {
-		if c.ID == order.ID {
-			return stops, nil
+	held := make([]route.Order, 0, len(scanned))
+	for _, r := range scanned {
+		seq := time.Time{}
+		if r.PickedAt != nil {
+			seq = *r.PickedAt
+		} else if r.AcceptedAt != nil {
+			seq = *r.AcceptedAt
 		}
-		stops = append(stops, orders.Drop{Lat: c.DeliveryLat, Lng: c.DeliveryLng})
+		held = append(held, route.Order{
+			ID:       r.ID,
+			Pickup:   route.Point{Lat: r.RestLat, Lng: r.RestLng},
+			Drop:     route.Point{Lat: r.DropLat, Lng: r.DropLng},
+			PickedUp: r.PickedAt != nil,
+			Seq:      seq,
+		})
 	}
-	// the order is no longer picked up (a delivery raced the read): the
-	// direct leg is the honest estimate
-	return nil, nil
+	return held, nil
 }
 
 // position reads the rider's live position and last-ping time from the

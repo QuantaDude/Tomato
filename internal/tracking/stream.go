@@ -12,6 +12,7 @@ import (
 
 	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/riders"
+	"github.com/quantadude/tomato/internal/route"
 )
 
 // The SSE event names of section 8.
@@ -106,7 +107,7 @@ type Stream struct {
 	sub          *Subscriber
 	order        orders.Order
 	pickup       orders.Drop
-	stops        []orders.Drop
+	route        []route.Order
 	pos          *riders.PingEvent
 	done         bool
 	lastStatus   orders.Status
@@ -172,7 +173,7 @@ func (st *Stream) Refresh(ctx context.Context) ([]Event, error) {
 	}
 	st.order = order
 	st.pickup = pickup
-	st.refreshStops(ctx, order)
+	st.refreshRoute(ctx, order)
 
 	var events []Event
 	if order.Status != st.lastStatus {
@@ -191,21 +192,22 @@ func (st *Stream) Refresh(ctx context.Context) ([]Event, error) {
 	return events, nil
 }
 
-// refreshStops re-reads the earlier stops whenever the view is picked
-// up: the other order's pickup and delivery publish on its own channel.
-// A failed read keeps the previous stops (DECISIONS 61).
-func (st *Stream) refreshStops(ctx context.Context, order orders.Order) {
-	if order.Status != orders.StatusPickedUp || order.AssignedRiderID == nil {
-		st.stops = nil
+// refreshRoute re-reads the rider's route while the view is live: the
+// other order's events publish on its channel, so only a re-read
+// teaches this order's ETA that the route changed (DECISIONS 61, 82).
+func (st *Stream) refreshRoute(ctx context.Context, order orders.Order) {
+	if order.AssignedRiderID == nil ||
+		order.Status == orders.StatusDelivered || order.Status == orders.StatusCancelled {
+		st.route = nil
 		return
 	}
-	stops, err := st.svc.batchedStops(ctx, order)
+	held, err := st.svc.riderRoute(ctx, order.AssignedRiderID)
 	if err != nil {
-		st.svc.log.Error("read the rider's earlier stops",
+		st.svc.log.Error("read the rider's route",
 			"order_id", order.ID, "error", err)
 		return
 	}
-	st.stops = stops
+	st.route = held
 }
 
 // applyOrderMessage folds one order-channel message into the view and
@@ -238,10 +240,10 @@ func (st *Stream) applyStatus(ctx context.Context, status string) []Event {
 	}
 	st.lastStatus = next
 	st.order.Status = orders.Status(status)
-	// the event's ETA chains the stops, and only a fresh read knows
-	// them: the view was last priced while the order was not picked up
+	// the event's ETA chains the route, and only a fresh read knows
+	// it: the view was last priced while the order was not picked up
 	if next == orders.StatusPickedUp {
-		st.refreshStops(ctx, st.order)
+		st.refreshRoute(ctx, st.order)
 	}
 	event, err := render(eventNameStatus, st.order.Status, StatusEvent{
 		Type:      eventNameStatus,
@@ -310,10 +312,10 @@ func (st *Stream) applyPing(ctx context.Context, payload []byte) []Event {
 		!moved(st.lastLocation, &ping) {
 		return nil
 	}
-	// a carried stop may have been delivered since the last read, and
-	// that delivery publishes on the other order's channel, not here
-	if len(st.stops) > 0 {
-		st.refreshStops(ctx, st.order)
+	// the shared route may have changed since the last read: the other
+	// order's events publish on its channel, not here
+	if len(st.route) > 0 {
+		st.refreshRoute(ctx, st.order)
 	}
 	return st.locationEvent(ping)
 }
@@ -351,7 +353,7 @@ func (st *Stream) locationEvent(ping riders.PingEvent) []Event {
 // event can never disagree; a terminal view carries none of them.
 func (st *Stream) etaFields() (at *time.Time, seconds, minutes *int64) {
 	now := time.Now()
-	etaAt, ok := eta(st.order, st.pickup, st.pos, st.stops, now)
+	etaAt, ok := eta(st.order, st.pickup, st.pos, st.route, now)
 	if !ok {
 		return nil, nil, nil
 	}

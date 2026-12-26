@@ -63,6 +63,12 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			MinWaiting:  cfg.SurgeMinWaiting,
 			MaxRadiusKm: cfg.SurgeMaxRadiusKm,
 		},
+		Batching: dispatch.Batching{
+			Enabled:     cfg.BatchingEnabled,
+			RestaurantM: cfg.BatchRestaurantM,
+			DropM:       cfg.BatchDropM,
+			ETAMax:      cfg.BatchETAMax,
+		},
 	}, enqueuer, logger)
 
 	go reconcileLoop(ctx, dispatchService, ReconcileInterval, logger)
