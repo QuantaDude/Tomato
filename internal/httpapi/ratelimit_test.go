@@ -19,23 +19,60 @@ import (
 	"github.com/quantadude/tomato/internal/platform/postgres"
 )
 
-// newRateLimitServer builds a unit server with the limiter wired to a
-// real Redis on its own logical database, so the counters the tests
-// spend are isolated from the other harnesses' traffic.
-func newRateLimitServer(t *testing.T, limits RateLimits) (*Server, *goredis.Client) {
+// rateLimitDBs maps each test name to its own logical database: a shared
+// one with per-test FlushDB calls resets another test's counters mid-run,
+// and name-keyed reuse keeps -count reruns inside their own slot.
+var (
+	rateLimitDBMu    sync.Mutex
+	rateLimitDBNext  = 9
+	rateLimitDBNames = map[string]int{}
+)
+
+// rateLimitDB hands the calling test its own database, counting down
+// from 9; db 0 is never touched by any harness, and repeats of the
+// same test name reuse their number instead of spending a new one.
+func rateLimitDB(t *testing.T) int {
+	rateLimitDBMu.Lock()
+	defer rateLimitDBMu.Unlock()
+	if db, ok := rateLimitDBNames[t.Name()]; ok {
+		return db
+	}
+	db := rateLimitDBNext
+	rateLimitDBNext--
+	if db < 1 {
+		t.Fatalf("more distinct rate-limit tests than spare Redis databases (9 down to 1)")
+	}
+	rateLimitDBNames[t.Name()] = db
+	return db
+}
+
+// openRateLimitRedis connects to a fresh per-test database and flushes
+// it, so every test starts from a clean slate without touching any
+// other test's counters.
+func openRateLimitRedis(t *testing.T) *goredis.Client {
 	t.Helper()
 	addr := firstSetEnv("TEST_HTTPAPI_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
 	if addr == "" {
 		t.Skip("REDIS_ADDR not set; skipping rate limit test")
 	}
-	client := goredis.NewClient(&goredis.Options{Addr: addr, DB: 9})
+	db := rateLimitDB(t)
+	client := goredis.NewClient(&goredis.Options{Addr: addr, DB: db})
 	if err := client.Ping(context.Background()).Err(); err != nil {
 		t.Skipf("Redis at %s is unavailable; skipping: %v", addr, err)
 	}
 	if err := client.FlushDB(context.Background()).Err(); err != nil {
-		t.Fatalf("flush rate-limit test Redis db 9: %v", err)
+		t.Fatalf("flush rate-limit test Redis db %d: %v", db, err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// newRateLimitServer builds a unit server with the limiter wired to a
+// real Redis on its own logical database, so the counters the tests
+// spend are isolated from the other harnesses' traffic.
+func newRateLimitServer(t *testing.T, limits RateLimits) (*Server, *goredis.Client) {
+	t.Helper()
+	client := openRateLimitRedis(t)
 	server := NewServer(Dependencies{
 		JWTSecret:  []byte(unitTestSecret),
 		Redis:      client,
@@ -243,15 +280,7 @@ func TestRealIPHonorsForwardedForOnlyFromTrustedPeers(t *testing.T) {
 
 func TestThe429IsReadableCrossOrigin(t *testing.T) {
 	t.Parallel()
-	addr := firstSetEnv("TEST_HTTPAPI_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
-	if addr == "" {
-		t.Skip("REDIS_ADDR not set; skipping rate limit test")
-	}
-	client := goredis.NewClient(&goredis.Options{Addr: addr, DB: 9})
-	if err := client.Ping(context.Background()).Err(); err != nil {
-		t.Skipf("Redis at %s is unavailable; skipping: %v", addr, err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
+	client := openRateLimitRedis(t)
 	server := NewServer(Dependencies{
 		JWTSecret:      []byte(unitTestSecret),
 		Redis:          client,
@@ -348,18 +377,7 @@ func TestFiftyConcurrentCreatesWithOneKeyGetNo429(t *testing.T) {
 	if databaseURL == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping database test")
 	}
-	addr := firstSetEnv("TEST_HTTPAPI_REDIS_ADDR", "TEST_REDIS_ADDR", "REDIS_ADDR")
-	if addr == "" {
-		t.Skip("REDIS_ADDR not set; skipping rate limit test")
-	}
-	client := goredis.NewClient(&goredis.Options{Addr: addr, DB: 9})
-	if err := client.Ping(context.Background()).Err(); err != nil {
-		t.Skipf("Redis at %s is unavailable; skipping: %v", addr, err)
-	}
-	if err := client.FlushDB(context.Background()).Err(); err != nil {
-		t.Fatalf("flush rate-limit test Redis db 9: %v", err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
+	client := openRateLimitRedis(t)
 
 	pool, err := postgres.Open(context.Background(), databaseURL)
 	if err != nil {
