@@ -53,7 +53,9 @@ choices: `PAYMENT_PENDING`, `RESTAURANT_SLOW_TO_ACCEPT`,
 /api/admin/delays` lists the late orders for ops with their reason,
 bounded to 100 rows.
 Development tooling: a deterministic seed (`make seed-dev`) and an HTTPyac
-manual suite (`test/manual/`). The remaining step builds the simulator.
+manual suite (`test/manual/`). Step 8's simulator (`cmd/simulator`,
+`make simulate`) drives the whole API under load with injected failures;
+the remaining milestone entry is the Step 9 bonus.
 
 A note on the stream's `?access_token=`: it exists for browser
 `EventSource`, which cannot set headers. Treat it as a browser-only
@@ -62,6 +64,68 @@ their proxies, load balancers and access logs commonly record the full
 URL, query string included. Non-browser clients (curl, SDKs, server-side
 consumers) should always send the `Authorization: Bearer` header, which
 never lands in a URL.
+
+## Load and race simulation (Step 8)
+
+`cmd/simulator` is a black-box load and race test: it talks to a running
+deployment over HTTP only, injects failure behaviours on purpose, and
+exits 1 when any invariant breaks.
+
+```sh
+make simulate                       # defaults: 100 riders, 200 orders, 2m
+# the graders' load:
+go run ./cmd/simulator --riders 100 --orders 300 --duration 2m
+```
+
+The deployment needs `EVAL_ENABLED=true` (the simulator provisions its
+fleet through `POST /api/eval/actors` around a random near point, so
+leftovers from earlier runs never interfere) and a dispatch worker —
+`RUN_WORKER=true` runs it inside the API process. The run's seed is
+printed first; pass `--seed` to repeat a run exactly. Flags cover base
+URL, counts, duration, timeout, capacity, webhook secret (flag, then
+`WEBHOOK_SECRET`, then the development default), the ignore and late
+rates, how many orders to follow on the SSE stream, and an optional
+`--database-url` for the direct invariant checks.
+
+The flow: orders are created at an even rate under an idempotency key,
+paid with a signed webhook for the exact total, then the restaurant
+walks them ACCEPTED and READY. Every rider pings its location every
+3 to 5 s for the whole run — moving toward pickup, then the drop when
+carrying — and polls its offers about once a second; accepting, PICKED_UP
+and DELIVERED keep trips to a few seconds so slots free up.
+
+Injected on purpose: `--ignore-rate` of offers are ignored, `--late-rate`
+are accepted 35 s after first sight (410 expected), some accepts are sent
+twice concurrently (one assignment, both 200), some riders try another
+rider's offer (404 expected), some creates are doubled under one
+idempotency key (same order id expected), some webhooks are replayed, and
+some carry a bad signature (401 expected).
+
+Invariants — any violation exits 1: no order is accepted by two riders
+and `GET /api/orders/:id` shows the rider that got the 200; no rider
+holds more than `--capacity` orders (a slot counts from the accept's 200
+until just before the DELIVERED request, so client timing cannot fake a
+failure); every paid order reaches DELIVERED before `--timeout`; no 5xx;
+and with `--database-url`: at most one ACCEPTED offer per order,
+`active_orders`/`reserved_orders` matching the orders and offers tables,
+and no rider over capacity — without the flag those print SKIPPED, never
+passed. The report lists orders, offers, p50/p95/max from READY to
+assigned, the request count and rate, the non-2xx tally (expected ones
+separated), and every violation with order and rider ids, ending in PASS
+or FAIL.
+
+### Watching the SSE stream by hand
+
+```sh
+curl -N -H "Authorization: Bearer <token>" \
+  http://localhost:8080/api/orders/<order-id>/track
+```
+
+The stream answers a `snapshot` first, then `assigned`, `location` and
+`status` events — each carrying the order id, status and ETA triple —
+with a 15 s heartbeat, and closes after the DELIVERED or CANCELLED
+status event. `EventSource` clients that cannot set headers use
+`?access_token=` instead (see the note above).
 
 ## Stack
 

@@ -373,7 +373,7 @@ Integration tests run against real Postgres and Redis with `go test -race`.
 - Delivery sets `idle_since` only when the last slot is freed.
 - With `IDLE_BAND_M` set, an idle rider inside the band beats a nearer busy one, and a rider outside the band never does.
 
-`cmd/simulator` creates 200 orders and 100 moving riders, accepts or ignores offers at random, then asserts that no order had two accepted offers, no rider exceeded capacity, and the counters match the orders table.
+`cmd/simulator` is Step 8's black-box load and race test: it provisions riders, restaurants and customers through `/api/eval/actors` around a seeded random near point, drives the full order lifecycle over HTTP with the failure behaviours injected on purpose (ignored and 35 s-late offers, doubled accepts, foreign accepts, doubled creates, replayed and bad-signature webhooks, SSE-followed orders), and exits 1 on any broken invariant — double assignment, over-capacity rider, paid order undelivered by the timeout, any 5xx, an unexpected non-2xx, a goroutine leak, or (with `--database-url`) a rider-counters or accepted-offers mismatch in the schema. `make simulate` runs it.
 
 ## 14. Deployment
 
