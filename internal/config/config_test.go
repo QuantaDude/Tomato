@@ -2,6 +2,7 @@ package config
 
 import (
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +336,80 @@ func TestLoadParsesRateLimitSettings(t *testing.T) {
 	t.Setenv("TRUSTED_PROXIES", "not-an-ip")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
 		t.Fatalf("bad proxy entry error = %v, want a TRUSTED_PROXIES error", err)
+	}
+}
+
+// TestLoadSucceedsWithEveryEnvExampleValue: the published .env.example
+// is the bootable shape operators copy, so every value in it must Load.
+func TestLoadSucceedsWithEveryEnvExampleValue(t *testing.T) {
+	setMinimalEnv(t, "development")
+	raw, err := os.ReadFile("../../.env.example")
+	if err != nil {
+		t.Fatalf("read .env.example: %v", err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf(".env.example line %q is not KEY=VALUE", line)
+		}
+		t.Setenv(key, strings.TrimSpace(value))
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with every .env.example value: %v", err)
+	}
+	// the metres the example ships parse as metres, never through the
+	// kilometre cap that rejected BATCHING_DROP_M=2000 before
+	if cfg.BatchDropM != 2000 || cfg.BatchRestaurantM != 500 {
+		t.Fatalf("batching thresholds = %v/%v, want 2000/500 m", cfg.BatchDropM, cfg.BatchRestaurantM)
+	}
+	if !cfg.RateLimitEnabled || !cfg.SurgeEnabled || !cfg.BatchingEnabled {
+		t.Fatalf("step 9 switches = %v/%v/%v, want all on", cfg.RateLimitEnabled, cfg.SurgeEnabled, cfg.BatchingEnabled)
+	}
+}
+
+// TestLoadParsesBatchingSettings: metres parse on their own scale, far
+// past the kilometre budgets, and nonsense is refused at boot.
+func TestLoadParsesBatchingSettings(t *testing.T) {
+	setMinimalEnv(t, "development")
+	t.Setenv("JWT_SECRET", realSecret)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if !cfg.BatchingEnabled || cfg.BatchRestaurantM != 500 || cfg.BatchDropM != 2000 ||
+		cfg.BatchETAMax != 8*time.Minute {
+		t.Fatalf("defaults = %v, want batching on with 500 m kitchens, 2 km drops, 8 m ETAs", cfg)
+	}
+
+	t.Setenv("BATCHING_ENABLED", "false")
+	t.Setenv("BATCHING_RESTAURANT_M", "1200.5")
+	t.Setenv("BATCHING_DROP_M", "95000")
+	t.Setenv("BATCHING_ETA_MAX", "5m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with custom thresholds: %v", err)
+	}
+	if cfg.BatchingEnabled || cfg.BatchRestaurantM != 1200.5 || cfg.BatchDropM != 95000 ||
+		cfg.BatchETAMax != 5*time.Minute {
+		t.Fatalf("custom thresholds = %+v", cfg)
+	}
+
+	t.Setenv("BATCHING_DROP_M", "soon")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "BATCHING_DROP_M") {
+		t.Fatalf("non-number drop metres error = %v, want a BATCHING_DROP_M error", err)
+	}
+	t.Setenv("BATCHING_DROP_M", "0")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "BATCHING_DROP_M") {
+		t.Fatalf("zero drop metres error = %v, want a BATCHING_DROP_M error", err)
+	}
+	t.Setenv("BATCHING_DROP_M", "150000")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "BATCHING_DROP_M") {
+		t.Fatalf("over-cap drop metres error = %v, want a BATCHING_DROP_M error", err)
 	}
 }
