@@ -340,9 +340,8 @@ func TestLoginLimitKeyIgnoresEmailCase(t *testing.T) {
 }
 
 // TestFiftyConcurrentCreatesWithOneKeyGetNo429 (DECISIONS 90): the
-// documented per-user window (100/s) must let one customer's whole
-// idempotent create burst through — 50 concurrent creates with one key
-// answer 201/200, never 429, and all name one order.
+// documented 100/s per-user window must fit one customer's whole
+// idempotent create burst: 50 creates, one key, never 429, one order.
 func TestFiftyConcurrentCreatesWithOneKeyGetNo429(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")

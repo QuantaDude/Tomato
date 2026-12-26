@@ -77,10 +77,8 @@ func TestSurgeOffDispatchesOnTheNormalRingsOnly(t *testing.T) {
 }
 
 // TestSurgeNeedsWaitingBeyondTheFreeSlots: demand inside the minimum but
-// under the supply does not surge, and the nearest rider inside the
-// normal ring still gets the offer first. The supply counts only
-// riders the normal ring can reach: a free rider at 7 km is not
-// supply (DECISIONS 88).
+// under the reachable supply does not surge; supply counts only riders
+// the normal ring can reach, so a free rider at 7 km is not supply (88).
 func TestSurgeNeedsWaitingBeyondTheFreeSlots(t *testing.T) {
 	env, _ := newSurgeEnv(t, 4, true)
 	// three riders of capacity 2 nearby: six free slots inside the
@@ -279,9 +277,8 @@ func TestSurgeStateIsSafeUnderConcurrency(t *testing.T) {
 }
 
 // TestSurgeCountsFreeSlotsInsideTheNormalRingOnly (DECISIONS 88): no
-// rider inside the 5 km normal ring, free riders at 7 km, five waiting
-// orders — the supply is zero, the restaurant surges, and the widened
-// ring reaches one of them with an offer.
+// rider inside the 5 km ring, free riders at 7 km, five waiting orders
+// — supply is zero, the restaurant surges, and the offer reaches them.
 func TestSurgeCountsFreeSlotsInsideTheNormalRingOnly(t *testing.T) {
 	env, _ := newSurgeEnv(t, 3, true)
 	// three riders of capacity 2, all 7 km east: six free slots that

@@ -267,10 +267,7 @@ func (s *Service) SurgeAt(ctx context.Context, lat, lng float64) (surge.State, e
 
 // offerTo reserves a slot on the first qualifying candidate and
 // inserts the pending offer under the order row lock, so two
-// dispatchers never offer one order to two riders. The batching hard
-// rule (DECISIONS 89) gates riders who already hold an order: their
-// rider row locks first, in ascending id order, and the held drops
-// are read in a separate statement afterwards.
+// dispatchers never offer one order to two riders.
 func (s *Service) offerTo(ctx context.Context, orderID uuid.UUID,
 	batch []batchCandidate, candidates []uuid.UUID, dropLat, dropLng float64) error {
 	var offerID uuid.UUID

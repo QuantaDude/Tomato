@@ -68,8 +68,6 @@ func (t *Tracker) Violations() []Violation {
 	return out
 }
 
-// OfferAccepted records a 200 accept for (order, rider). A second,
-// different rider on the same order is the double assignment.
 // BatchedAccept counts one accept made while the rider already
 // carries an order (DECISIONS 91).
 func (t *Tracker) BatchedAccept(riderID string) {
@@ -87,6 +85,8 @@ func (t *Tracker) Batched() int {
 	return t.batched
 }
 
+// OfferAccepted records a 200 accept for (order, rider). A second,
+// different rider on the same order is the double assignment.
 func (t *Tracker) OfferAccepted(orderID, riderID string, at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

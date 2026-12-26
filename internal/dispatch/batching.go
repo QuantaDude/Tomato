@@ -167,12 +167,8 @@ func seqOrNow(at *time.Time, now time.Time) time.Time {
 }
 
 // gateByHeldDrops builds the batching hard rule's gate (DECISIONS 89):
-// a rider who already holds any order — assigned and undelivered, or
-// behind a pending offer — may take this one only within DropM of
-// every drop they hold; idle riders are untouched. The rider rows
-// lock first in ascending id order, then the drops are read in a
-// separate statement, so the check-and-reserve pair is atomic per
-// rider and no two dispatches deadlock across candidates.
+// riders already holding any order — assigned and undelivered, or
+// behind a pending offer — qualify only within DropM of every held drop.
 func (s *Service) gateByHeldDrops(ctx context.Context, tx pgx.Tx,
 	candidates []uuid.UUID, dropLat, dropLng float64) (func(uuid.UUID) bool, error) {
 	if len(candidates) == 0 {
@@ -200,8 +196,7 @@ func (s *Service) gateByHeldDrops(ctx context.Context, tx pgx.Tx,
 
 // heldDrops reads every candidate's owed drops in one statement after
 // the rider rows are locked: assigned orders not yet delivered or
-// cancelled, plus the orders behind pending offers. No order row is
-// locked while reading (DECISIONS 89).
+// cancelled, plus orders behind pending offers; no order row is locked.
 func heldDrops(ctx context.Context, tx pgx.Tx, candidates []uuid.UUID) (map[uuid.UUID][]heldDrop, error) {
 	rows, err := tx.Query(ctx, `
                 SELECT o.assigned_rider_id, o.delivery_lat, o.delivery_lng
@@ -251,9 +246,7 @@ func (s *Service) dropsWithinBatching(drops []heldDrop, dropLat, dropLng float64
 
 // stillHeldReady re-reads the pairing order's row inside the offer
 // transaction WITHOUT locking it: picked up or cancelled meanwhile
-// kills the preference, and the rider stays a plain candidate. A
-// second order lock under this order's own lock could deadlock, so
-// the read is plain (DECISIONS 89).
+// kills the preference; a second order lock could deadlock (DECISIONS 89).
 func stillHeldReady(ctx context.Context, tx pgx.Tx, orderID, riderID uuid.UUID) bool {
 	var status string
 	var assigned *uuid.UUID
