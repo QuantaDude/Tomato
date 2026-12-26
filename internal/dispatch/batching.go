@@ -166,6 +166,31 @@ func seqOrNow(at *time.Time, now time.Time) time.Time {
 	return now
 }
 
+// dropQuerier is the pool or an open transaction: the ring scan reads
+// held drops unlocked, the offer transaction re-reads them under the
+// candidate locks.
+type dropQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// gateScanDrops applies the hard rule to one ring's candidates with an
+// unlocked read: a ring with no rider left counts as empty, so the scan
+// continues outward; the offer transaction re-checks under the locks.
+func (s *Service) gateScanDrops(ctx context.Context, ordered []uuid.UUID,
+	dropLat, dropLng float64) ([]uuid.UUID, error) {
+	drops, err := heldDrops(ctx, s.db, ordered)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]uuid.UUID, 0, len(ordered))
+	for _, rider := range ordered {
+		if s.dropsWithinBatching(drops[rider], dropLat, dropLng) {
+			kept = append(kept, rider)
+		}
+	}
+	return kept, nil
+}
+
 // gateByHeldDrops builds the batching hard rule's gate (DECISIONS 89):
 // riders already holding any order — assigned and undelivered, or
 // behind a pending offer — qualify only within DropM of every held drop.
@@ -194,11 +219,11 @@ func (s *Service) gateByHeldDrops(ctx context.Context, tx pgx.Tx,
 	return func(rider uuid.UUID) bool { return gate[rider] }, nil
 }
 
-// heldDrops reads every candidate's owed drops in one statement after
-// the rider rows are locked: assigned orders not yet delivered or
-// cancelled, plus orders behind pending offers; no order row is locked.
-func heldDrops(ctx context.Context, tx pgx.Tx, candidates []uuid.UUID) (map[uuid.UUID][]heldDrop, error) {
-	rows, err := tx.Query(ctx, `
+// heldDrops reads every candidate's owed drops in one statement —
+// assigned orders not yet delivered or cancelled, plus orders behind
+// pending offers — with no order row locked either way.
+func heldDrops(ctx context.Context, q dropQuerier, candidates []uuid.UUID) (map[uuid.UUID][]heldDrop, error) {
+	rows, err := q.Query(ctx, `
                 SELECT o.assigned_rider_id, o.delivery_lat, o.delivery_lng
                   FROM orders o
                  WHERE o.assigned_rider_id = ANY($1)

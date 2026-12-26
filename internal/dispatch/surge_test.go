@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/quantadude/tomato/internal/orders"
 	"github.com/quantadude/tomato/internal/surge"
 )
 
@@ -307,6 +308,55 @@ func TestSurgeCountsFreeSlotsInsideTheNormalRingOnly(t *testing.T) {
 	offers := env.offersForOrder(t, target)
 	if len(offers) != 1 {
 		t.Fatalf("offers = %+v, want one: the widened ring must reach the 7 km supply", offers)
+	}
+}
+
+// TestSurgeRingReachesPastRidersGatedByHeldDrops (DECISIONS 89): the
+// ring scan gates each ring by the hard drop rule, so a ring of gated
+// riders counts as empty — the widened ring offers an idle rider at 7 km.
+func TestSurgeRingReachesPastRidersGatedByHeldDrops(t *testing.T) {
+	env, _ := newSurgeEnv(t, 3, true)
+	kitchen := env.restaurant
+
+	// two riders inside 5 km, each holding one order whose drop sits
+	// far from the target's (77.205 and 77.255 against 77.2295)
+	env.pingRider(t, env.riders[0], 100)
+	heldWest := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.205})
+	env.assignTo(t, heldWest, env.riders[0])
+	env.pingRider(t, env.riders[1], 300)
+	heldEast := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.255})
+	env.assignTo(t, heldEast, env.riders[1])
+
+	// the idle supply sits at 7 km, outside every normal ring
+	env.pingRider(t, env.riders[2], 7000)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrderAt(t, kitchen, orders.Drop{Lat: 28.615, Lng: 77.2295})
+		target = order.ID
+	}
+
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if !state.Surge || state.Waiting != 5 || state.FreeSlots != 2 {
+		t.Fatalf("state = %+v, want surge with 5 waiting against 2 reachable slots", state)
+	}
+
+	// the cached quiet measurement from the setup must not mask the surge
+	env.service.surgeMu.Lock()
+	entry := env.service.surgeCache[env.restaurant.ID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[env.restaurant.ID] = entry
+	env.service.surgeMu.Unlock()
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch under surge: %v", err)
+	}
+	offers := env.offersForOrder(t, target)
+	if len(offers) != 1 || offers[0].Rider != env.riders[2].ID {
+		t.Fatalf("offers = %+v, want exactly one offer to the idle 7 km rider", offers)
 	}
 }
 

@@ -162,7 +162,7 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 		}
 	}
 
-	candidates, err := s.candidates(ctx, restLat, restLng, id, rings)
+	candidates, err := s.candidates(ctx, restLat, restLng, dropLat, dropLng, id, rings)
 	if err != nil {
 		return err
 	}
@@ -175,8 +175,9 @@ func (s *Service) DispatchReady(ctx context.Context, orderID string) error {
 
 // candidates runs the section 7 ring scan over the given rings — the
 // configured ones plus a widened surge ring when surge is on — stopping
-// at the first ring that yields an eligible rider (nearest first).
-func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid.UUID, rings []float64) ([]uuid.UUID, error) {
+// at the first ring that yields a rider the hard drop rule lets through.
+func (s *Service) candidates(ctx context.Context, lat, lng, dropLat, dropLng float64,
+	orderID uuid.UUID, rings []float64) ([]uuid.UUID, error) {
 	for _, ringKm := range rings {
 		found, err := riders.Nearest(ctx, s.redis, lat, lng, ringKm, 200)
 		if err != nil {
@@ -199,19 +200,33 @@ func (s *Service) candidates(ctx context.Context, lat, lng float64, orderID uuid
 		if err != nil {
 			return nil, fmt.Errorf("collect eligible riders: %w", err)
 		}
-		if len(eligible) > 0 {
-			eligibleSet := make(map[uuid.UUID]bool, len(eligible))
-			for _, id := range eligible {
-				eligibleSet[id] = true
-			}
-			ordered := make([]uuid.UUID, 0, len(eligible))
-			for _, id := range ids {
-				if eligibleSet[id] {
-					ordered = append(ordered, id)
-				}
-			}
-			return ordered, nil
+		if len(eligible) == 0 {
+			continue
 		}
+		eligibleSet := make(map[uuid.UUID]bool, len(eligible))
+		for _, id := range eligible {
+			eligibleSet[id] = true
+		}
+		ordered := make([]uuid.UUID, 0, len(eligible))
+		for _, id := range ids {
+			if eligibleSet[id] {
+				ordered = append(ordered, id)
+			}
+		}
+		// the hard rule gates the scan too: a ring whose riders all
+		// fail it counts as empty and the wider rings are still
+		// reached; the offer transaction re-checks under the locks
+		if s.settings.Batching.Enabled {
+			gated, err := s.gateScanDrops(ctx, ordered, dropLat, dropLng)
+			if err != nil {
+				s.log.Warn("held-drop scan failed; offering the ring ungated", "error", err)
+			} else if len(gated) == 0 {
+				continue
+			} else {
+				ordered = gated
+			}
+		}
+		return ordered, nil
 	}
 	return nil, nil
 }
