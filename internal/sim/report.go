@@ -60,7 +60,7 @@ func (e *engine) finalChecks() int {
 		created, paid, assigned, delivered, stuck)
 	fmt.Fprintf(e.out, "offers: accepted %d, ignored %d, late→410 %d, expired %d\n",
 		offersAccepted, offersIgnored, offersLate410, offersExpired)
-	fmt.Fprintf(e.out, "batched: %d orders rode a shared route\n", e.tracker.Batched())
+	fmt.Fprintf(e.out, "batched: %d orders accepted while already carrying one\n", e.tracker.Batched())
 	fmt.Fprintf(e.out, "ready→assigned: p50 %s, p95 %s, max %s\n",
 		Percentile(latencies, 0.50), Percentile(latencies, 0.95), maxOf(latencies))
 	elapsed := time.Since(e.startedAt)

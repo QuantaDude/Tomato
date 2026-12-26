@@ -221,3 +221,30 @@ func TestResolveSeed(t *testing.T) {
 		t.Fatalf("resolveSeed(42) = %d, want 42", resolveSeed(42))
 	}
 }
+
+// Batched counts accepts made while the rider already carries an order,
+// not the accept echo's stop count (DECISIONS 91).
+func TestTrackerBatchedCountsAcceptsWhileCarrying(t *testing.T) {
+	t.Parallel()
+	tracker := NewTracker(2)
+
+	// a first accept on an empty rider: not batched
+	tracker.BatchedAccept("rider-a")
+	tracker.OfferAccepted("order-1", "rider-a", time.Now())
+	tracker.HeldAcquired("rider-a", "order-1")
+
+	// the second accept rides on the first one: batched
+	tracker.BatchedAccept("rider-a")
+	tracker.OfferAccepted("order-2", "rider-a", time.Now())
+	tracker.HeldAcquired("rider-a", "order-2")
+
+	// both delivered, the next accept carries nothing again
+	tracker.HeldReleasing("rider-a", "order-1")
+	tracker.HeldReleasing("rider-a", "order-2")
+	tracker.BatchedAccept("rider-a")
+	tracker.OfferAccepted("order-3", "rider-a", time.Now())
+
+	if got := tracker.Batched(); got != 1 {
+		t.Fatalf("batched = %d, want 1: only the accept while carrying counted", got)
+	}
+}
