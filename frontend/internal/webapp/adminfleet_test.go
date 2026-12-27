@@ -7,7 +7,8 @@ import (
 )
 
 // fleetCountersFixture inserts one order per interesting state so the
-// counters query has something real to count; ids are unique per test.
+// counters query has something real to count; the fixture erases itself
+// (the schema is shared, and leaked late orders break the API's listing).
 func fleetCountersFixture(t *testing.T, s *Server, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,6 +59,22 @@ func fleetCountersFixture(t *testing.T, s *Server, key string) {
 			t.Fatalf("seed order %s: %v", row.status, err)
 		}
 	}
+	t.Cleanup(func() {
+		steps := []struct {
+			q    string
+			args []any
+		}{
+			{`DELETE FROM orders WHERE idempotency_key LIKE $1 || '-%'`, []any{key}},
+			{`DELETE FROM customers WHERE id = $1::uuid`, []any{cust}},
+			{`DELETE FROM restaurants WHERE id = $1::uuid`, []any{rest}},
+			{`DELETE FROM users WHERE id IN ($1::uuid, $2::uuid)`, []any{cust, rest}},
+		}
+		for _, step := range steps {
+			if _, err := s.db.Exec(context.Background(), step.q, step.args...); err != nil {
+				t.Errorf("clean counters fixture: %v", err)
+			}
+		}
+	})
 }
 
 // TestAdminCountersCountsStates runs the KPI query against real rows:

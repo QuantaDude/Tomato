@@ -100,6 +100,24 @@ func adminOrdersFixture(t *testing.T, s *Server, key string) (ids, names []strin
 		}
 		ids = append(ids, id)
 	}
+	// the fixture erases itself: the rows live in the shared integration
+	// schema and must not leak into later runs or other packages' counts
+	t.Cleanup(func() {
+		steps := []struct {
+			q    string
+			args []any
+		}{
+			{`DELETE FROM orders WHERE idempotency_key LIKE $1 || '-%'`, []any{key}},
+			{`DELETE FROM customers WHERE id = $1::uuid`, []any{cust}},
+			{`DELETE FROM restaurants WHERE id = ANY($1::uuid[])`, []any{restIDs}},
+			{`DELETE FROM users WHERE id = $1::uuid OR id = ANY($2::uuid[])`, []any{cust, restIDs}},
+		}
+		for _, step := range steps {
+			if _, err := s.db.Exec(context.Background(), step.q, step.args...); err != nil {
+				t.Errorf("clean orders fixture: %v", err)
+			}
+		}
+	})
 	return ids, names
 }
 
