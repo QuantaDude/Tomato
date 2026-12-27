@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -16,7 +18,12 @@ import (
 
 	"github.com/quantadude/tomato/frontend"
 	"github.com/quantadude/tomato/internal/auth"
+	"github.com/quantadude/tomato/internal/dispatch"
+	"github.com/quantadude/tomato/internal/orders"
+	"github.com/quantadude/tomato/internal/payments"
 	"github.com/quantadude/tomato/internal/ratelimit"
+	"github.com/quantadude/tomato/internal/support"
+	"github.com/quantadude/tomato/internal/tracking"
 )
 
 // Dependencies are the shared services the web binary calls directly.
@@ -27,20 +34,48 @@ type Dependencies struct {
 	// secret as the API, so one user account works on both surfaces.
 	JWTSecret    []byte
 	AuthDefaults auth.Defaults
+	// The services below are built once in cmd/web and shared as in api.
+	Orders        *orders.Service
+	Tracking      *tracking.Service
+	Support       *support.Service
+	Payments      *payments.Service
+	Dispatch      *dispatch.Service
+	Enqueue       dispatch.Enqueuer
+	CityLat       float64
+	CityLng       float64
+	SupportPerMin int64
+	MockPay       bool
+	DisplayZone   *time.Location
 }
 
 // Server renders every page; it owns the router, the templates and the
 // login and register windows.
 type Server struct {
-	cfg        Config
-	log        *slog.Logger
-	auth       *auth.Service
-	limiter    *ratelimit.Limiter
-	csrf       http.CrossOriginProtection
-	jwtSecret  []byte
-	templates  *Templates
-	routes     http.Handler
-	viewLoader *viewerLoader
+	cfg           Config
+	log           *slog.Logger
+	auth          *auth.Service
+	limiter       *ratelimit.Limiter
+	csrf          http.CrossOriginProtection
+	jwtSecret     []byte
+	db            *pgxpool.Pool
+	redis         *goredis.Client
+	orders        *orders.Service
+	tracking      *tracking.Service
+	supportSvc    *support.Service
+	payments      *payments.Service
+	dispatchSvc   *dispatch.Service
+	enqueue       dispatch.Enqueuer
+	supportPerMin int64
+	mockPay       bool
+	displayZone   *time.Location
+	cityLat       float64
+	cityLng       float64
+	templates     *Templates
+	routes        http.Handler
+	viewLoader    *viewerLoader
+	// sseShutdown closes every open stream at graceful shutdown.
+	sseShutdown chan struct{}
+	sseOnce     sync.Once
 }
 
 // New builds the server: templates parsed, icons loaded, router mounted.
@@ -54,21 +89,41 @@ func New(deps Dependencies, cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	}
-	templates, err := loadTemplates(frontend.Files())
+	templates, err := loadTemplates(frontend.Files(), cfg.DisplayZone)
 	if err != nil {
 		return nil, err
 	}
 	s := &Server{
-		cfg:        cfg,
-		log:        cfg.Logger,
-		auth:       auth.NewService(deps.DB, deps.JWTSecret, deps.AuthDefaults),
-		limiter:    ratelimit.New(deps.Redis, cfg.Logger),
-		jwtSecret:  deps.JWTSecret,
-		templates:  templates,
-		viewLoader: newViewerLoader(deps.DB),
+		cfg:           cfg,
+		log:           cfg.Logger,
+		auth:          auth.NewService(deps.DB, deps.JWTSecret, deps.AuthDefaults),
+		limiter:       ratelimit.New(deps.Redis, cfg.Logger),
+		jwtSecret:     deps.JWTSecret,
+		db:            deps.DB,
+		redis:         deps.Redis,
+		orders:        deps.Orders,
+		tracking:      deps.Tracking,
+		supportSvc:    deps.Support,
+		payments:      deps.Payments,
+		dispatchSvc:   deps.Dispatch,
+		enqueue:       deps.Enqueue,
+		supportPerMin: deps.SupportPerMin,
+		mockPay:       deps.MockPay,
+		displayZone:   deps.DisplayZone,
+		cityLat:       deps.CityLat,
+		cityLng:       deps.CityLng,
+		templates:     templates,
+		viewLoader:    newViewerLoader(deps.DB),
+		sseShutdown:   make(chan struct{}),
 	}
 	s.routes = s.buildRouter()
 	return s, nil
+}
+
+// ShutdownSSE closes the shared stream-shutdown channel exactly once;
+// the http server calls it from RegisterOnShutdown.
+func (s *Server) ShutdownSSE() {
+	s.sseOnce.Do(func() { close(s.sseShutdown) })
 }
 
 // Handler exposes the finished router for ListenAndServe and tests.
@@ -98,6 +153,18 @@ func (s *Server) buildRouter() http.Handler {
 	r.Get("/signin", s.withViewer(s.signinPage))
 	r.Post("/signin", s.signinSubmit)
 	r.Post("/signout", s.signoutSubmit)
+
+	// patch 2: catalog browsing, cart, checkout, orders, support
+	r.Get("/restaurants/{id}", s.withViewer(s.menuPage))
+	r.Post("/cart/summary", s.withViewer(s.cartSummaryFragment))
+	r.Get("/checkout", s.withViewer(s.checkoutPage))
+	r.Post("/checkout", s.withViewer(s.checkoutSubmit))
+	r.Get("/orders", s.withViewer(s.ordersPage))
+	r.Get("/orders/{id}", s.withViewer(s.orderPage))
+	r.Post("/orders/{id}/cancel", s.withViewer(s.orderCancel))
+	r.Get("/orders/{id}/stream", s.withViewer(s.orderStream))
+	r.Get("/support", s.withViewer(s.supportPage))
+	r.Post("/support/ask", s.withViewer(s.supportAsk))
 
 	// admin surface under /admin
 	r.Get("/admin/login", s.withViewer(s.adminLoginPage))

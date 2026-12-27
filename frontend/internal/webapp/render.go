@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/quantadude/tomato/internal/auth"
 )
@@ -20,6 +21,19 @@ var pageFiles = []string{
 	"templates/pages/admin-login.gohtml",
 	"templates/pages/admin-home.gohtml",
 	"templates/pages/error.gohtml",
+	"templates/pages/browse.gohtml",
+	"templates/pages/menu.gohtml",
+	"templates/pages/cart.gohtml",
+	"templates/pages/checkout.gohtml",
+	"templates/pages/orders.gohtml",
+	"templates/pages/order.gohtml",
+	"templates/pages/support.gohtml",
+}
+
+// fragmentFiles are swap targets rendered without a layout.
+var fragmentFiles = []string{
+	"templates/fragments/cart-summary.gohtml",
+	"templates/fragments/chat-turn.gohtml",
 }
 
 // baseFiles are the layouts and shared partials every page set parses.
@@ -32,31 +46,49 @@ var baseFiles = []string{
 
 // Templates holds one parsed template set per page plus the icon set.
 type Templates struct {
-	pages map[string]*template.Template
-	icons map[string]template.HTML
+	pages     map[string]*template.Template
+	fragments map[string]*template.Template
+	icons     map[string]template.HTML
 }
 
-// loadTemplates parses the base layouts, the shared partials and every
-// page into separate template sets, and reads the icon SVGs for inlining.
-func loadTemplates(fsys fs.FS) (*Templates, error) {
+// loadTemplates parses the base layouts, the shared partials, every
+// page and every fragment into separate template sets, and reads the
+// icon SVGs for inlining. The zone feeds the `when` time function.
+func loadTemplates(fsys fs.FS, zone *time.Location) (*Templates, error) {
+	if zone == nil {
+		zone = time.UTC
+	}
 	icons, err := loadIcons(fsys, "static/assets/icons")
 	if err != nil {
 		return nil, err
 	}
 	t := &Templates{
-		pages: map[string]*template.Template{},
-		icons: icons,
+		pages:     map[string]*template.Template{},
+		fragments: map[string]*template.Template{},
+		icons:     icons,
 	}
-	for _, page := range pageFiles {
-		set := template.New(path.Base(page)).Funcs(template.FuncMap{
+	funcs := func() template.FuncMap {
+		return template.FuncMap{
 			"icon": t.iconFunc,
 			"dict": dict,
-		})
+			"inr":  inrMoney,
+			"when": func(ts time.Time) string { return formatWhen(ts, zone) },
+		}
+	}
+	for _, page := range pageFiles {
+		set := template.New(path.Base(page)).Funcs(funcs())
 		files := append(append([]string{}, baseFiles...), page)
 		if _, err := set.ParseFS(fsys, files...); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", page, err)
 		}
 		t.pages[path.Base(page)] = set
+	}
+	for _, fragment := range fragmentFiles {
+		set := template.New(path.Base(fragment)).Funcs(funcs())
+		if _, err := set.ParseFS(fsys, fragment); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", fragment, err)
+		}
+		t.fragments[path.Base(fragment)] = set
 	}
 	return t, nil
 }
@@ -106,6 +138,18 @@ func (s *Server) renderPage(w http.ResponseWriter, page string, status int, data
 	w.WriteHeader(status)
 	if err := set.ExecuteTemplate(w, page, data); err != nil {
 		s.log.Error("render page", "page", page, "error", err)
+	}
+}
+
+// renderFragment writes a layout-free swap target with its status.
+func (s *Server) renderFragment(w http.ResponseWriter, fragment string, status int, data any) {
+	set, ok := s.templates.fragments[fragment]
+	if !ok {
+		panic("webapp: unknown fragment template " + fragment)
+	}
+	w.WriteHeader(status)
+	if err := set.ExecuteTemplate(w, fragment, data); err != nil {
+		s.log.Error("render fragment", "fragment", fragment, "error", err)
 	}
 }
 

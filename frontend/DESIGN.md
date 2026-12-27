@@ -217,6 +217,70 @@ Admin (desktop, 1440px designed, usable at 1024, at `/admin`, read-only):
 6. Live map — fleet, restaurants, drop-offs over SSE (patch 3)
 7. Delays & surge — delay reasons, surge state (patch 3)
 
+## Patch 2 research (ten parallel UX agents, 2026-12)
+
+A second swarm ran before the customer screens were built, one agent per
+screen family. Every URL below was fetched and verified during the run;
+ideas only, nothing copied.
+
+| Angle | Verified sources |
+|---|---|
+| Restaurant list & menu | nngroup.com/articles/mobile-list-thumbnail, nngroup.com/articles/alphabetical-sorting-must-mostly-die, nngroup.com/articles/sticky-headers, nngroup.com/articles/cart-feedback, nngroup.com/articles/saving-scroll-position, nngroup.com/articles/confirmation-dialog, web.dev/articles/browser-level-image-lazy-loading |
+| Cart & steppers | nngroup.com/articles/input-steppers, nngroup.com/articles/touch-target-size, nngroup.com/articles/mobile-checkout-ux, nngroup.com/articles/shopping-cart, nngroup.com/articles/wishlist-or-cart, nngroup.com/articles/ecommerce-taxes-fees, web.dev/articles/storage-for-the-web |
+| Checkout & map pick | baymard.com/blog/one-page-vs-multi-step-checkout, leafletjs.com/reference.html#map-dragend, developers.google.com/maps/documentation/geocoding/requests-reverse-geocoding, baymard.com/blog/hidden-costs, nngroup.com/articles/progress-indicators, nngroup.com/articles/error-message-guidelines |
+| Live tracking | nngroup.com/articles/status-tracker-progress-update, docs.mapbox.com/mapbox-gl-js/api/markers/#geolocatecontrol, careersatdoordash.com/blog/how-doordash-uses-uncertainty-to-build-better-eta-windows, nngroup.com/articles/progressive-disclosure, nngroup.com/articles/confirmation-dialog, nngroup.com/articles/skeleton-screens |
+| SSE & reconnection | developer.mozilla.org/en-US/docs/Web/API/EventSource, web.dev/articles/eventsource-basics, developer.mozilla.org/en-US/docs/Web/API/Document/visibilitychange_event, github.com/ewoken/Leaflet.MovingMarker, web.dev/articles/prefers-reduced-motion |
+| Support chat | nngroup.com/articles/chat-ux, nngroup.com/articles/ai-chatbots-design-guidelines, garden.zendesk.com/patterns/loaders, primer.style/product/components/textarea, intercom.com/blog/messenger-accessibility, nngroup.com/articles/empty-state-interface-design |
+| Motion | nngroup.com/articles/cart-feedback, nngroup.com/articles/microinteractions, baymard.com/checkout-usability, nngroup.com/articles/response-times-3-important-limits, nngroup.com/articles/animation-purpose-ux, docs.mapbox.com/mapbox-gl-js/example/animate-marker |
+| Loading / empty / error | nngroup.com/articles/skeleton-screens, nngroup.com/articles/response-times-3-important-limits, lukew.com/ff/1797, nngroup.com/articles/empty-state-interface-design, nngroup.com/articles/search-no-results-serp, smashingmagazine.com/2016/09/how-to-design-error-states-for-mobile-apps, htmx.org/attributes/hx-indicator |
+| Accessibility | tetralogical.com/blog/2024/05/01/why-are-my-live-regions-not-working, github.com/Leaflet/Leaflet/issues/9898, leafletjs.com/reference-1.9.4.html, w3.org/WAI-ARIA/apg/patterns/dialog-modal, design-system.service.gov.uk/components/error-summary, htmx.org/docs/#swapping |
+| History & tags | design-system.service.gov.uk/components/summary-list, carbondesignsystem.com/components/tag/usage, design-system.service.gov.uk/components/tag, gov.uk/guidance/style-guide/a-to-z-of-gov-uk-style, nngroup.com/articles/status-tracker-progress-update, nngroup.com/articles/empty-state-interface-design |
+
+Decisions folded into the patch-2 screens (all traced above):
+
+- **List rows are text-forward**: name, cuisine, rating, resolved ETA
+  window ("25–35 min"), price band; a flat colour tile stands in for the
+  photo our catalog does not have; whole row is one link.
+- **Menu**: sticky category chip bar with in-page anchors; item rows
+  carry the stepper, price server-rendered; "Add" morphs into a
+  − qty + stepper (44px targets), immediate apply, no Update button.
+- **Cart**: localStorage `item ids + qty` only, wrapped defensively;
+  every price and every total the browser ever shows comes from a
+  server-rendered fragment (`POST /cart/summary`); switching
+  restaurants with a non-empty cart asks first; empty cart = gopher +
+  one sentence + one action.
+- **Checkout**: one scrolling page — summary, map pick, total, Pay;
+  the pin is fixed at centre and the *map* is dragged (dragend), with
+  a "type coordinates" fallback (no geocoder exists, so no address
+  entry); fees-then-total directly above a disabled-busy Pay button
+  ("Placing your order…"), idempotency key minted at render and reused
+  across retries.
+- **Tracking**: vertical five-step timeline with human words; follow
+  mode that yields to any user pan + recentre control; ETA as padded
+  absolute time + minutes with a "last updated Xs ago" line; one
+  pre-mounted `role="status"` region carries polite announcements
+  (status changes only, never location ticks); tristate
+  Live/Reconnecting chip mapped to EventSource readyState; terminal
+  DELIVERED closes the stream and settles into a receipt; CANCELLED
+  replaces the track with a terminal panel; cancel sits behind a
+  native `<dialog>` confirm; no-JS still gets the full server-rendered
+  page, just without live updates.
+- **Support chat**: bubbles ≤80% width, right/left; first assistant
+  message discloses automation + suggested-question chips as real
+  buttons; typing dots escalate to visible status text; the composer
+  lives outside swapped regions; answers announce once via the shared
+  status region; failures end with retry/track-order escapes.
+- **History**: active order pinned above the chronological list;
+  GDS-style tag vocabulary (grey PLACED, teal ACCEPTED, yellow READY,
+  purple PICKED_UP, green DELIVERED, red CANCELLED — adjective text
+  always present, never colour alone); whole row links to the order;
+  past order detail leads with the receipt, timeline collapsed under
+  `<details>`.
+- **Motion**: nothing under 1s; add-to-cart is the badge pop + stepper
+  morph (no fly-to-cart); timeline connectors animate fill; money and
+  status text never animate; everything moves inside
+  `prefers-reduced-motion: no-preference` only.
+
 ## Gopher credit
 
 The Go gopher was designed by Renée French and is used under the

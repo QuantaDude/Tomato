@@ -1,0 +1,27 @@
+/* Tomato Live patch-2 screen styles: the customer screens on top of the
+ * phase-1 tokens in app.css. Merged from the slice patches; one section
+ * banner per slice, mobile-first 360-430px, motion opt-in only.
+ */
+
+/* ---- topbar basket link and count badge ---- */
+.topbar__cart {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: none;
+}
+.topbar__cart .badge {
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--tomato-bright);
+  color: #fff;
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
