@@ -77,6 +77,16 @@ CORS). If Redis is down the request is allowed: limiting never gates
 correctness. `X-Forwarded-For` counts only when the direct peer is in
 `TRUSTED_PROXIES` (empty by default).
 
+Behind a reverse proxy that terminates TLS for the site, an empty
+`TRUSTED_PROXIES` makes every visitor share the proxy's address: the
+per-IP register window covers the whole site at once, and anyone can
+spend a known email's login window. The compose network is pinned to
+172.30.0.0/24, so a proxy on the Docker host reaches the containers as
+the gateway `172.30.0.1` — set `TRUSTED_PROXIES=172.30.0.1` in `.env`
+and restart with `docker compose down && up` (add `--profile web` when
+the web frontend runs; set `WEB_COOKIE_SECURE=true` there if it is
+served over HTTPS — see `.env.example`).
+
 **Surge awareness** (`SURGE_ENABLED`, default on): before each dispatch
 scan, demand (waiting READY orders) and supply (free slots of fresh
 riders) are measured inside `SURGE_RING_KM` (8 km) around the

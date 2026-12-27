@@ -67,7 +67,10 @@ admin at `/admin`); the JSON API stays on its own host. Two rules matter:
    buffering for the whole app or at least for the event routes.
 2. **Forward the real client IP** only if this proxy is the direct peer:
    set `TRUSTED_PROXIES` to the proxy's address so rate limits count the
-   real clients, not the proxy.
+   real clients, not the proxy. With the site's compose network pinned
+   to 172.30.0.0/24, a proxy on the Docker host is `172.30.0.1` — with
+   it unset every visitor shares the proxy's address and the per-IP
+   login and register windows protect nobody.
 
 nginx:
 

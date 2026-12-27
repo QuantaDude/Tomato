@@ -76,7 +76,7 @@ services:
       DATABASE_URL: postgres://tomato:tomato@postgres:5432/tomato?sslmode=disable
       REDIS_ADDR: redis:6379
       WEB_ADDR: :8081
-      WEB_COOKIE_SECURE: "false"
+      WEB_COOKIE_SECURE: ${WEB_COOKIE_SECURE:-false}
     ports:
       - "127.0.0.1:8081:8081"
     depends_on:
@@ -89,5 +89,15 @@ services:
 volumes:
   postgres_data:
   redis_data:
+
+# the pinned subnet keeps the compose gateway predictable: a proxy on
+# the Docker host appears as 172.30.0.1, the address TRUSTED_PROXIES
+# can name (empty by default — see .env.example and the README)
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
 
 
