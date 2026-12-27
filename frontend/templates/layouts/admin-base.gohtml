@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg">
 <link rel="preload" as="font" type="font/woff2" href="/static/fonts/manrope-latin.woff2" crossorigin>
 <link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/admin.css">
 </head>
 <body class="ops">
 <a class="skip" href="#main">Skip to content</a>
@@ -20,10 +21,11 @@
     </div>
     <p class="ops__scope">Dispatch console</p>
     <nav class="ops__nav" aria-label="Operations sections">
-      <a class="ops__link ops__link--current" href="/admin" aria-current="page">{{icon "dashboard"}} Overview</a>
-      <span class="ops__link ops__link--soon" title="Arrives with the admin patch">{{icon "orders"}} Orders <span class="ops__soon">soon</span></span>
-      <span class="ops__link ops__link--soon" title="Arrives with the admin patch">{{icon "riders"}} Riders <span class="ops__soon">soon</span></span>
-      <span class="ops__link ops__link--soon" title="Arrives with the admin patch">{{icon "map"}} Live map <span class="ops__soon">soon</span></span>
+      <a class="ops__link{{if eq .Nav "overview"}} ops__link--current{{end}}" href="/admin"{{if eq .Nav "overview"}} aria-current="page"{{end}}>{{icon "dashboard"}} Overview</a>
+      <a class="ops__link{{if eq .Nav "orders"}} ops__link--current{{end}}" href="/admin/orders"{{if eq .Nav "orders"}} aria-current="page"{{end}}>{{icon "orders"}} Orders</a>
+      <a class="ops__link{{if eq .Nav "riders"}} ops__link--current{{end}}" href="/admin/riders"{{if eq .Nav "riders"}} aria-current="page"{{end}}>{{icon "riders"}} Riders</a>
+      <a class="ops__link{{if eq .Nav "map"}} ops__link--current{{end}}" href="/admin/map"{{if eq .Nav "map"}} aria-current="page"{{end}}>{{icon "map"}} Live map</a>
+      <a class="ops__link{{if eq .Nav "delays"}} ops__link--current{{end}}" href="/admin/delays"{{if eq .Nav "delays"}} aria-current="page"{{end}}>{{icon "clock"}} Delays &amp; surge</a>
     </nav>
     <div class="ops__profile">
       {{if .SignedIn}}
@@ -42,5 +44,6 @@
 </div>
 <script src="/static/lib/htmx.min.js" defer></script>
 <script src="/static/js/app.js" defer></script>
+<script src="/static/js/admin.js" defer></script>
 </body>
 </html>{{end}}

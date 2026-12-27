@@ -27,6 +27,11 @@ var pageFiles = []string{
 	"templates/pages/orders.gohtml",
 	"templates/pages/order.gohtml",
 	"templates/pages/support.gohtml",
+	"templates/pages/admin-orders.gohtml",
+	"templates/pages/admin-order.gohtml",
+	"templates/pages/admin-riders.gohtml",
+	"templates/pages/admin-map.gohtml",
+	"templates/pages/admin-delays.gohtml",
 }
 
 // fragmentFiles are swap targets rendered without a layout.
@@ -161,12 +166,15 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int,
 	})
 }
 
-// Common is the data every page template receives.
+// Common is the data every page template receives. Nav names the admin
+// section whose sidebar link is the current one; customer pages leave it
+// empty and the admin layout skips the highlight.
 type Common struct {
 	Title    string
 	Viewer   *Viewer
 	SignedIn bool
 	IsAdmin  bool
+	Nav      string
 }
 
 // FormData carries submitted values and field errors back into a form.

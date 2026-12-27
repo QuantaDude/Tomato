@@ -231,12 +231,6 @@ func (s *Server) adminLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-// adminHome renders the admin shell: the dashboard panels arrive in the
-// admin patch; the shell, sign-in and role gate live here already.
-func (s *Server) adminHome(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, "admin-home.gohtml", http.StatusOK, adminHomePage{Common: s.common(r, "Operations")})
-}
-
 // notFound renders the shared 404 page.
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	s.renderError(w, r, http.StatusNotFound, "We can't find that page.")

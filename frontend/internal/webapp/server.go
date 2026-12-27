@@ -171,7 +171,13 @@ func (s *Server) buildRouter() http.Handler {
 	r.Get("/admin/login", s.withViewer(s.adminLoginPage))
 	r.Post("/admin/login", s.adminLoginSubmit)
 	r.Post("/admin/signout", s.signoutSubmit)
-	r.Get("/admin", s.requireAdmin(s.adminHome))
+	r.Get("/admin", s.requireAdmin(s.adminOverview))
+	r.Get("/admin/stream", s.requireAdmin(s.adminStream))
+	r.Get("/admin/orders", s.requireAdmin(s.adminOrdersPage))
+	r.Get("/admin/orders/{id}", s.requireAdmin(s.adminOrderPage))
+	r.Get("/admin/riders", s.requireAdmin(s.adminRidersPage))
+	r.Get("/admin/map", s.requireAdmin(s.adminMapPage))
+	r.Get("/admin/delays", s.requireAdmin(s.adminDelaysPage))
 
 	r.NotFound(s.notFound)
 	return r
