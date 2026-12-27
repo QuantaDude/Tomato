@@ -61,6 +61,31 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # the web frontend, behind the compose profile "web": run it with
+  # `docker compose --profile web up`. Plain http on localhost means the
+  # Secure cookie flag is off; behind the reverse proxy it is on again.
+  web:
+    build:
+      context: .
+      target: web
+    profiles:
+      - "web"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://tomato:tomato@postgres:5432/tomato?sslmode=disable
+      REDIS_ADDR: redis:6379
+      WEB_ADDR: :8081
+      WEB_COOKIE_SECURE: "false"
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:

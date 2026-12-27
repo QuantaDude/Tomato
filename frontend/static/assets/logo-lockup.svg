@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 104" role="img" aria-labelledby="title">
+  <title id="title">Tomato Live</title>
+  <g transform="translate(4 5) scale(.29)">
+    <path d="M77 104c-13-17-6-37 10-43 16-6 30 4 34 18 21-25 59-38 99-29 43 9 70 42 72 88l-7 94c-3 38-33 58-87 58H127c-42 0-70-23-72-62l-4-74c-2-22 7-39 26-50Z" fill="#55C5DF" stroke="#18313B" stroke-width="7"/>
+    <ellipse cx="132" cy="126" rx="34" ry="42" fill="#FFFDF7" stroke="#18313B" stroke-width="5"/>
+    <ellipse cx="208" cy="124" rx="35" ry="42" fill="#FFFDF7" stroke="#18313B" stroke-width="5"/>
+    <circle cx="143" cy="137" r="11" fill="#18313B"/><circle cx="198" cy="136" r="11" fill="#18313B"/>
+    <path d="M151 165c7-12 17-18 29-18 12 0 22 7 28 18-8 13-19 19-31 19-12 0-21-6-26-19Z" fill="#F6C38F" stroke="#18313B" stroke-width="5"/>
+    <path d="M156 190c-7 9-17 24-18 42-1 22 15 39 41 43 26 4 48-8 51-29 3-18-8-38-25-52-15-13-36-14-49-4Z" fill="#E53935" stroke="#A91F27" stroke-width="6"/>
+    <path d="M161 190c-8-11-20-12-29-5 10 1 17 5 22 13-1-10 6-16 15-18m-2 8c4-13 16-18 27-13-9 4-14 9-17 17" fill="#278A45" stroke="#18313B" stroke-width="4"/>
+  </g>
+  <text x="108" y="64" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="43" font-weight="800" letter-spacing="-1.7">
+    <tspan fill="#E53935">Tomato</tspan><tspan dx="9" fill="#278A45">Live</tspan>
+  </text>
+  <circle cx="392" cy="23" r="5" fill="#278A45"/>
+  <path d="M401 15c8 5 8 14 0 19" fill="none" stroke="#278A45" stroke-width="4" stroke-linecap="round"/>
+</svg>

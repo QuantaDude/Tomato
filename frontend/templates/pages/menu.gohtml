@@ -1,0 +1,38 @@
+{{template "base" .}}
+{{define "content"}}
+<div class="menu" data-restaurant="{{.Restaurant.ID}}" data-restaurant-name="{{.Restaurant.Name}}">
+  <header class="menu__head">
+    <img class="menu__avatar" src="/static/assets/gopher-chef.webp" alt="" width="72" height="72">
+    <p class="eyebrow">{{.Restaurant.Cuisine}}</p>
+    <h1 class="title menu__title">{{.Restaurant.Name}}</h1>
+    <p class="menu__meta">{{.Restaurant.Rating}} ★ · {{.Restaurant.ETAMin}}–{{.Restaurant.ETAMax}} min · {{.Restaurant.PriceBand}}</p>
+  </header>
+  <nav class="catbar" aria-label="Menu sections">
+    {{range .Categories}}
+    <a class="catbar__chip" href="#cat-{{.}}">{{.}}</a>
+    {{end}}
+  </nav>
+  {{range $cat := .Categories}}
+  <section class="menu__section">
+    <h2 class="menu__cat" id="cat-{{$cat}}">{{$cat}}</h2>
+    {{range $.Items}}
+    {{if eq .Category $cat}}
+    <div class="mitem" data-item="{{.ID}}" data-name="{{.Name}}">
+      <div class="mitem__head">
+        <h3 class="mitem__name">{{.Name}}</h3>
+        <p class="mitem__price">{{inr .Price}}</p>
+      </div>
+      {{if .Description}}<p class="mitem__desc">{{.Description}}</p>{{end}}
+      <button class="stepper__btn stepper__btn--add" data-add="{{.ID}}" aria-label="Add one {{.Name}}" type="button">Add</button>
+      <div class="stepper" hidden>
+        <button class="stepper__btn stepper__btn--sub" data-sub="{{.ID}}" aria-label="Remove one {{.Name}}" type="button">−</button>
+        <span class="stepper__qty" data-qty="{{.ID}}">0</span>
+        <button class="stepper__btn stepper__btn--inc" data-add="{{.ID}}" aria-label="Add one {{.Name}}" type="button">+</button>
+      </div>
+    </div>
+    {{end}}
+    {{end}}
+  </section>
+  {{end}}
+</div>
+{{end}}

@@ -1,0 +1,52 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="checkout">
+  <div class="checkout__head">
+    <p class="eyebrow">Checkout</p>
+    <h1 class="title">Delivery details</h1>
+    <p class="lede">Pick your drop-off point, check your basket, then pay.</p>
+    {{template "summary" .Form}}
+  </div>
+  <script type="application/json" id="checkout-data">{"centreLat":{{.CentreLat}},"centreLng":{{.CentreLng}},"mockPay":{{.MockPay}}}</script>
+  <link rel="stylesheet" href="/static/lib/leaflet.css">
+  <script src="/static/lib/leaflet.js" defer></script>
+  <noscript><p class="note">Checkout needs JavaScript to read your basket and pick your delivery point.</p></noscript>
+
+  <div class="card checkout__section">
+    <h2 class="checkout__h2">Where to?</h2>
+    <p class="note">Pick your drop-off point on the map, or type coordinates.</p>
+    <div class="co-map" id="co-map">
+      <div class="co-map__pin" aria-hidden="true">{{icon "pin"}}</div>
+    </div>
+    <p class="co-readout numeric" id="co-readout">Deliver to {{printf "%.2f" .CentreLat}}, {{printf "%.2f" .CentreLng}}</p>
+    <div class="co-map__actions">
+      <button class="btn btn--ghost" id="co-lock" type="button" aria-pressed="false">Deliver here</button>
+      <button class="co-coords-toggle link" id="co-coords-toggle" type="button" aria-expanded="false" aria-controls="co-coords">Type coordinates instead</button>
+    </div>
+    <div class="co-coords" id="co-coords" hidden>
+      <div class="field">
+        <label class="field__label" for="drop_lat">Latitude</label>
+        <input class="field__input numeric" id="drop_lat" name="lat" type="number" step="0.0001" min="-90" max="90" inputmode="decimal" autocomplete="off">
+      </div>
+      <div class="field">
+        <label class="field__label" for="drop_lng">Longitude</label>
+        <input class="field__input numeric" id="drop_lng" name="lng" type="number" step="0.0001" min="-180" max="180" inputmode="decimal" autocomplete="off">
+      </div>
+    </div>
+  </div>
+
+  <div class="card checkout__section">
+    <h2 class="checkout__h2">Your order</h2>
+    <div id="co-summary" aria-live="polite"></div>
+  </div>
+
+  <form class="checkout__pay" id="co-form" method="post" action="/checkout" novalidate>
+    <input type="hidden" name="idempotency_key" value="{{.Key}}">
+    <input type="hidden" name="cart" id="co-cart-field" value="{{.Form.Values.cart}}">
+    <input type="hidden" name="drop_lat" id="co-lat" value="{{.Form.Values.drop_lat}}">
+    <input type="hidden" name="drop_lng" id="co-lng" value="{{.Form.Values.drop_lng}}">
+    <button class="pay-btn" id="co-pay" type="submit">{{if .MockPay}}Pay ₹—{{else}}Place order{{end}}</button>
+    <p class="note">The kitchen sets the total from the menu; nothing is placed until you press the button.</p>
+  </form>
+</section>
+{{end}}

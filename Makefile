@@ -1,4 +1,4 @@
-.PHONY: up down logs api worker seed-dev reset-seed-dev ping-riders simulate test race vet fmt verify tidy migrate-up migrate-down
+.PHONY: up down logs api worker web seed-dev reset-seed-dev ping-riders simulate test race vet fmt verify tidy migrate-up migrate-down
 
 up:
 	docker compose up --build -d
@@ -14,6 +14,11 @@ api:
 
 worker:
 	go run ./cmd/worker
+
+# the web frontend (profile web in compose); plain-http localhost, so the
+# Secure cookie flag is off for the local run
+web:
+	WEB_COOKIE_SECURE=false go run ./frontend/cmd/web
 
 # Development-only dataset. cmd/seed reads .env itself (literally, no shell
 # expansion) and requires the seed's own opt-in flag so it can never run

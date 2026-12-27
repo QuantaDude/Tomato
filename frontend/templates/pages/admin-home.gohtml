@@ -1,0 +1,71 @@
+{{template "adminbase" .}}
+{{define "content"}}
+<div class="ops__head fresh-head">
+  <div>
+    <p class="eyebrow">Overview</p>
+    <h1 class="title">Operations</h1>
+  </div>
+  <div class="fresh">
+    <span class="fresh-chip fresh-chip--live" id="fresh-chip">Live</span>
+    <span class="fresh-when" id="fresh-when" aria-live="polite">as of {{.AsOf}}</span>
+    <button class="btn btn--ghost btn--small" id="fresh-refresh" type="button">{{icon "refresh"}} Refresh</button>
+  </div>
+</div>
+<noscript><p class="note">This page shows the moment it was loaded. The numbers refresh themselves with JavaScript on.</p></noscript>
+
+<div class="kpi-band">
+  {{range .KPIs}}
+  <div class="kpi">
+    <p class="kpi-label">{{.Label}}</p>
+    <p class="kpi-num{{if .Red}} kpi-num--late{{end}}" id="kpi-{{.Key}}">{{.Value}}</p>
+    <p class="kpi-delta" id="kpi-{{.Key}}-delta">no change</p>
+    <svg class="kpi-spark" viewBox="0 0 100 28" width="100" height="28" aria-hidden="true" focusable="false">
+      <polyline id="spark-{{.Key}}" points=""></polyline>
+      <circle class="kpi-spark-dot" id="spark-{{.Key}}-a" r="2" visibility="hidden"></circle>
+      <circle class="kpi-spark-dot" id="spark-{{.Key}}-b" r="2" visibility="hidden"></circle>
+    </svg>
+  </div>
+  {{end}}
+</div>
+
+<section class="alert-strip{{if .Bridge.Counters.Late}} alert-strip--late{{end}}" id="alert-strip" aria-label="Late orders">
+  <p class="alert-head" id="alert-head">{{.AlertWords}}</p>
+  <ul class="alert-rows" id="alert-rows">
+    {{range .Late}}
+    <li class="alert-row">
+      <a class="alert-link" href="/admin/orders/{{.ID}}">{{.IDShort}}</a>
+      <span class="alert-min">{{.Minutes}} min</span>
+    </li>
+    {{end}}
+  </ul>
+</section>
+
+<div class="pulse-grid">
+  <section class="panel pulse" aria-label="Orders waiting for a rider">
+    <h2 class="pulse-title">Ready and waiting for a rider</h2>
+    {{if .Waiting}}
+    <ul class="pulse-rows" id="pulse-rows">
+      {{range .Waiting}}
+      <li class="pulse-row">
+        <a class="pulse-link" href="/admin/orders/{{.ID}}"><span class="pulse-id">{{.IDShort}}</span> {{.Restaurant}}</a>
+        <span class="pulse-when">ready {{.ReadyWhen}}</span>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p class="pulse-empty">No orders are waiting for a rider.</p>
+    {{end}}
+  </section>
+  <section class="panel pulse-surge" aria-label="Dispatch surge">
+    <h2 class="pulse-title">Dispatch surge</h2>
+    <p class="pulse-surge-state{{if .Bridge.Surge.Surge}} pulse-surge-state--on{{end}}" id="surge-state">{{if .Bridge.Surge.Surge}}Surge is on{{else}}Surge is off{{end}}</p>
+    <dl class="pulse-surge-facts">
+      <div><dt>Waiting</dt><dd class="numeric" id="surge-waiting">{{.Bridge.Surge.Waiting}}</dd></div>
+      <div><dt>Free rider slots</dt><dd class="numeric" id="surge-slots">{{.Bridge.Surge.FreeSlots}}</dd></div>
+      <div><dt>Search radius</dt><dd class="numeric" id="surge-radius">{{printf "%.1f" .Bridge.Surge.RadiusKm}} km</dd></div>
+    </dl>
+    <a class="link" href="/admin/delays">Delays and surge detail</a>
+  </section>
+</div>
+<script type="application/json" id="ov-data">{{.Bridge}}</script>
+{{end}}

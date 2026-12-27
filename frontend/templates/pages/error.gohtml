@@ -1,0 +1,19 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="card card--gutter auth-card">
+  <div class="auth-card__art">
+    <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="auth-card__img">
+  </div>
+  <div class="auth-card__body">
+    <p class="eyebrow">Lost the way</p>
+    <h1 class="title">{{.Message}}</h1>
+    {{if eq .Status 404}}<p class="lede">The page may have moved, or the link may be mistyped.</p>
+    {{else}}<p class="lede">Something went wrong on our side. Nothing you entered was lost.</p>{{end}}
+    <div class="auth-card__actions">
+      <a class="btn btn--primary" href="/">Back to Tomato Live</a>
+      {{if .SignedIn}}<a class="btn btn--ghost" href="/admin">Operations console</a>{{end}}
+    </div>
+    <p class="note">Error {{.Status}} — quote it if you contact us.</p>
+  </div>
+</section>
+{{end}}

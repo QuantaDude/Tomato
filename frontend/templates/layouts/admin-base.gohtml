@@ -1,0 +1,49 @@
+{{define "adminbase"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Tomato Live ops</title>
+<link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg">
+<link rel="preload" as="font" type="font/woff2" href="/static/fonts/manrope-latin.woff2" crossorigin>
+<link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/admin.css">
+</head>
+<body class="ops">
+<a class="skip" href="#main">Skip to content</a>
+<div id="status" role="status" aria-live="polite"></div>
+<div id="alert" role="alert"></div>
+<div class="ops__shell">
+  <aside class="ops__side">
+    <div class="brand brand--on-dark">
+      <img class="brand__mark" src="/static/assets/favicon.svg" alt="" width="34" height="34">
+      <span class="brand__name">tomato<em>live</em></span>
+    </div>
+    <p class="ops__scope">Dispatch console</p>
+    <nav class="ops__nav" aria-label="Operations sections">
+      <a class="ops__link{{if eq .Nav "overview"}} ops__link--current{{end}}" href="/admin"{{if eq .Nav "overview"}} aria-current="page"{{end}}>{{icon "dashboard"}} Overview</a>
+      <a class="ops__link{{if eq .Nav "orders"}} ops__link--current{{end}}" href="/admin/orders"{{if eq .Nav "orders"}} aria-current="page"{{end}}>{{icon "orders"}} Orders</a>
+      <a class="ops__link{{if eq .Nav "riders"}} ops__link--current{{end}}" href="/admin/riders"{{if eq .Nav "riders"}} aria-current="page"{{end}}>{{icon "riders"}} Riders</a>
+      <a class="ops__link{{if eq .Nav "map"}} ops__link--current{{end}}" href="/admin/map"{{if eq .Nav "map"}} aria-current="page"{{end}}>{{icon "map"}} Live map</a>
+      <a class="ops__link{{if eq .Nav "delays"}} ops__link--current{{end}}" href="/admin/delays"{{if eq .Nav "delays"}} aria-current="page"{{end}}>{{icon "clock"}} Delays &amp; surge</a>
+    </nav>
+    <div class="ops__profile">
+      {{if .SignedIn}}
+      <p class="ops__who">{{.Viewer.Email}}</p>
+      <form method="post" action="/admin/signout">
+        <button class="btn btn--ghost btn--small" type="submit">Sign out</button>
+      </form>
+      {{else}}
+      <a class="btn btn--ghost btn--small" href="/admin/login">Admin sign in</a>
+      {{end}}
+    </div>
+  </aside>
+  <main class="ops__main" id="main">
+  {{template "content" .}}
+  </main>
+</div>
+<script src="/static/lib/htmx.min.js" defer></script>
+<script src="/static/js/app.js" defer></script>
+<script src="/static/js/admin.js" defer></script>
+</body>
+</html>{{end}}

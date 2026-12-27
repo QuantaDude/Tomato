@@ -1,0 +1,20 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="cart-page">
+  <div class="cart-page__head">
+    <p class="eyebrow">Your basket</p>
+    <h1 class="title">Basket</h1>
+    <p class="lede">Prices are checked against the restaurant's menu every time something changes.</p>
+  </div>
+  <noscript><p class="note">The basket needs JavaScript; the menu prices are on each restaurant page.</p></noscript>
+  <p class="cart-rest" id="cart-rest" hidden></p>
+  <div class="cart-rows" id="cart-rows"></div>
+  <p class="cart-total numeric" id="cart-total" hidden></p>
+  <a class="btn btn--primary btn--full cart-checkout" id="cart-checkout" href="/checkout" hidden>Checkout</a>
+  <div class="cart-empty" id="cart-empty">
+    <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="cart-empty__img">
+    <p class="cart-empty__title">Your basket is empty.</p>
+    <a class="btn btn--primary" href="/">Browse restaurants</a>
+  </div>
+</section>
+{{end}}

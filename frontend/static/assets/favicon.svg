@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Tomato Live</title>
+  <rect width="64" height="64" rx="16" fill="#FFF7F4"/>
+  <path d="M31 16c-2-7 2-10 7-11-1 5-3 8-7 11Zm2 1c3-7 8-8 13-6-4 5-8 7-13 6Z" fill="#278A45"/>
+  <path d="M32 13c-2 4-7 5-11 8-8 6-11 16-8 25 3 9 12 13 22 13 12 0 21-7 21-18 0-10-7-18-17-21-3-1-5-3-7-7Z" fill="#E53935" stroke="#A91F27" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M18 31c3-6 8-9 14-9" fill="none" stroke="#FF8A78" stroke-width="3" stroke-linecap="round"/>
+  <path d="M31 16c-5-4-10-3-13 0 5 1 9 2 13 0Z" fill="#278A45"/>
+</svg>

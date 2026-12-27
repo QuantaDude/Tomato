@@ -1,0 +1,36 @@
+{{template "base" .}}
+{{define "content"}}
+<div class="browse">
+  {{if .SignedIn}}
+  <h1 class="title browse__title">Browse restaurants</h1>
+  {{else}}
+  <section class="browse__hero card">
+    <p class="eyebrow">Fresh, fast, live</p>
+    <h1 class="hero-title">Good food.<br><span class="hero-title__accent">Good mood.</span></h1>
+    <p class="lede">Order from the city's kitchens and watch your rider move, live, minute by minute.</p>
+    <a class="btn btn--primary" href="/signin">Sign in to order</a>
+  </section>
+  {{end}}
+  {{if .Restaurants}}
+  <ul class="rlist">
+    {{range .Restaurants}}
+    <li class="rlist__item">
+      <a class="rlist__row" href="/restaurants/{{.ID}}">
+        <span class="rlist__tile" style="--tile:{{.TileHex}}" aria-hidden="true"></span>
+        <span class="rlist__body">
+          <span class="rlist__name">{{.Name}}</span>
+          <span class="rlist__cuisine">{{.Cuisine}}</span>
+          <span class="rlist__meta">{{.Rating}} ★ · {{.ETAMin}}–{{.ETAMax}} min · {{.PriceBand}}</span>
+        </span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <section class="panel panel--empty browse__empty">
+    <img class="panel__mascot" src="/static/assets/gopher-empty.webp" alt="" width="420" height="384">
+    <h2 class="panel__title">No restaurants are open yet.</h2>
+  </section>
+  {{end}}
+</div>
+{{end}}

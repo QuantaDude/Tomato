@@ -1,0 +1,47 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="chat">
+  <header class="chat__head">
+    <img class="chat__avatar" src="/static/assets/gopher-support.webp" alt="" width="44" height="44">
+    <div class="chat__head-text">
+      <h1 class="chat__title">Support chat</h1>
+      <p class="chat__sub">Automated help, grounded in your own orders.</p>
+    </div>
+  </header>
+
+  <div class="chat__log" id="chat-log" role="log" aria-label="Conversation with the Tomato Live assistant">
+    <div class="chat-turn">
+      <div class="msg msg--bot">
+        <p class="msg__text">I'm the Tomato Live assistant — an automated helper. I can check your order, its ETA and delays.</p>
+        <span class="chat-badge chat-badge--template">automated answer</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="suggest" role="group" aria-label="Suggested questions">
+    <button type="button" class="suggest__chip" data-fill="Where is my order?">Where is my order?</button>
+    <button type="button" class="suggest__chip" data-fill="Is my order late?">Is my order late?</button>
+    <button type="button" class="suggest__chip" data-fill="When will it arrive?">When will it arrive?</button>
+    <button type="button" class="suggest__chip" data-fill="Why is my order delayed?">Why is my order delayed?</button>
+  </div>
+
+  <form class="chat__composer" id="chat-form" method="post" action="/support/ask" hx-post="/support/ask" hx-target="#chat-log" hx-swap="beforeend">
+    <div class="field">
+      <label class="field__label" for="chat-ta">Message</label>
+      <textarea class="field__input chat__ta" id="chat-ta" name="question" rows="3" maxlength="2000" required placeholder="Ask about your order"></textarea>
+      <p class="field__hint">Up to 2000 characters. One question per message.</p>
+    </div>
+    {{if .Orders}}
+    <div class="field">
+      <label class="field__label" for="chat-order">Order</label>
+      <select class="field__input" id="chat-order" name="order_id">
+        <option value="">Newest active order</option>
+        {{range .Orders}}<option value="{{.ID}}">{{.Name}} · {{.Adjective}} · {{when .CreatedAt}}</option>{{end}}
+      </select>
+      <p class="field__hint">Ask about a specific order, or leave this on your newest active one.</p>
+    </div>
+    {{end}}
+    <button class="btn btn--primary btn--full chat__send" type="submit">Send message</button>
+  </form>
+</section>
+{{end}}

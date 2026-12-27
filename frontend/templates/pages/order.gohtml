@@ -1,0 +1,99 @@
+{{template "base" .}}
+{{define "content"}}
+<section class="track">
+  {{if .Notice}}
+  <div class="notice" role="note">{{.Notice}}</div>
+  {{end}}
+  <header class="track__head">
+    <img class="track__avatar" src="/static/assets/gopher-delivery.webp" alt="" width="72" height="72">
+    <p class="eyebrow">Order</p>
+    <h1 class="title">{{.RestaurantName}}</h1>
+    <p class="track__meta">Placed {{when .Order.CreatedAt}} · {{.Total}}</p>
+    <div class="track__statusline">
+      <span class="tag {{.StatusTag}}" id="order-tag">{{.StatusWord}}</span>
+      {{if not .Terminal}}<span class="livechip livechip--live" id="live-chip">Live</span>{{end}}
+    </div>
+  </header>
+
+  {{if .Cancelled}}
+  <div class="terminal card">
+    <p class="terminal__title">This order was cancelled.</p>
+    <p class="terminal__text">Nothing is being prepared or delivered. A paid order like this one is queued for a refund.</p>
+  </div>
+  {{end}}
+
+  {{if .Delivered}}
+  {{template "receipt" .}}
+  {{end}}
+
+  {{if not .Terminal}}
+  <div class="eta card">
+    <p class="eta__when" id="eta-when">{{.ETAWhen}}</p>
+    {{if .ETASub}}<p class="eta__sub"><span id="eta-sub">{{.ETASub}}</span><span id="eta-age" hidden></span></p>{{end}}
+  </div>
+
+  <div class="track__map">
+    <div id="tmap" class="tmap" role="application" aria-label="Live delivery map"></div>
+    <button class="tmap-recentre" id="tmap-recentre" type="button" hidden>Recentre</button>
+    <p class="track__note" id="track-note" hidden></p>
+    <noscript><p class="note">The live map needs JavaScript. The timeline below tracks your order's progress.</p></noscript>
+  </div>
+  {{end}}
+
+  <ol class="timeline" id="timeline" aria-label="Order progress">
+    {{range $i, $step := .Timeline}}
+    <li class="tstep tstep--{{.State}}" data-step="{{$i}}"{{if eq .State "current"}} aria-current="step"{{end}}>
+      <span class="tstep__dot" aria-hidden="true"></span>
+      <span class="tstep__label">{{$step.Label}}{{if eq .State "done"}}<span class="sr-only"> (completed)</span>{{end}}</span>
+    </li>
+    {{end}}
+  </ol>
+
+  {{if not .Delivered}}
+  {{template "receipt" .}}
+  {{end}}
+
+  <h2 class="track__section">Order events</h2>
+  <ol class="events">
+    {{range .Events}}
+    <li class="events__row"><span class="events__word">{{.Words}}</span><span class="events__when">{{.When}}</span></li>
+    {{end}}
+  </ol>
+
+  {{if .CanCancel}}
+  <div class="track__cancel">
+    <button class="quiet-btn" id="cancel-open" type="button">Cancel order</button>
+  </div>
+  <dialog class="cancel-dlg" id="cancel-dlg" aria-labelledby="cancel-dlg-title">
+    <h2 class="cancel-dlg__title" id="cancel-dlg-title">Cancel this order?</h2>
+    <p class="cancel-dlg__text">The kitchen will stop preparing your food. This cannot be undone.</p>
+    <div class="cancel-dlg__actions">
+      <form method="post" action="/orders/{{.Order.ID}}/cancel">
+        <button class="btn btn--primary" type="submit">Yes, cancel it</button>
+      </form>
+      <button class="btn btn--ghost" id="cancel-keep" type="button">Keep my order</button>
+    </div>
+  </dialog>
+  {{end}}
+</section>
+<script type="application/json" id="track-data">{{.Track}}</script>
+{{if not .Terminal}}
+<link rel="stylesheet" href="/static/lib/leaflet.css">
+<script src="/static/lib/leaflet.js" defer></script>
+{{end}}
+{{end}}
+{{define "receipt"}}
+<details class="receipt" {{if .Delivered}}open{{end}}>
+  <summary class="receipt__summary">Your items · {{.Total}}</summary>
+  <ul class="receipt__rows">
+    {{range .Items}}
+    <li class="receipt__row">
+      <span class="receipt__qty numeric">{{.Qty}} ×</span>
+      <span class="receipt__name">{{.Name}}</span>
+      <span class="receipt__line numeric">{{.Line}}</span>
+    </li>
+    {{end}}
+  </ul>
+  <p class="receipt__total">Total <span class="receipt__sum numeric">{{.Total}}</span></p>
+</details>
+{{end}}
