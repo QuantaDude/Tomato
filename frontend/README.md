@@ -7,10 +7,12 @@ for live updates. No Node, no SPA framework, no build step: templates,
 styles, scripts, fonts and images are embedded with `go:embed` and vendored
 under `frontend/static`.
 
-Phase status: **frontend-2-customer** — the catalog, cart, checkout,
-order history, live tracking, support chat and demo autopilot are live
-(their design record is in `DESIGN.md`'s patch-2 section); the admin
-dashboard arrives in patch 3.
+Phase status: **frontend-3-admin** — the customer screens shipped in
+patch 2 (design record: `DESIGN.md`'s patch-2 section), and the admin
+console is now live (patch-3 section): the operations overview, the
+orders table and order detail, the riders list, the live fleet map and
+the delays & surge page, all read-only, all behind the admin role gate
+with one shared SSE stream at `/admin/stream`.
 
 ## Run it
 
@@ -44,6 +46,16 @@ rendered server-side from the catalog (`POST /cart/summary`). With the
 demo autopilot on, orders you place progress by themselves; with it off
 they rest at PLACED until a restaurant and rider act, exactly as the
 API's contract says.
+The admin console at `/admin` (desktop, read-only): the overview with
+its KPI band, late-order alert strip and dispatch pulse; the orders
+table whose whole view state lives in the URL (`/admin/orders?status=&
+q=&page=&per=`) with live per-status counts and windowed pagination;
+the order detail with its event log and offer history; the riders
+screen with presence, load versus capacity and last seen; the live
+fleet map over the same stream (riders, restaurants, drop-offs); and
+the delays & surge page joining the support classifier's reasons with
+the surge measurement and the waiting queue. Redis going down degrades
+every screen to calm sentences, never error pages.
 
 ## Reverse proxy
 

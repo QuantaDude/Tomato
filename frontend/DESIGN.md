@@ -281,6 +281,48 @@ Decisions folded into the patch-2 screens (all traced above):
   status text never animate; everything moves inside
   `prefers-reduced-motion: no-preference` only.
 
+## Patch 3 decisions (the admin console, 2026-12)
+
+Four parallel implementation agents built the console slices from this
+document's admin rows; the decisions below are what the run folded in:
+
+- **One stream, many pages.** A single `GET /admin/stream` EventSource
+  serves the whole console: a `snapshot` frame, forwarded `rider:*`
+  pubsub pings, a `counters` frame every 5 s and 15 s heartbeats, capped
+  at 32 open consoles. The overview and the fleet map each open their
+  own connection and listen to the event names they need.
+- **Server-side history only.** The KPI deltas ("▲ 3 in 15 min") and the
+  end-dotted sparklines are computed in the browser from a 15-minute
+  ring buffer of counters frames; the server never keeps per-connection
+  history it would have to clean up.
+- **Count-up with restraint.** The KPI numbers animate 200–400 ms on
+  change and the alert strip counts up, both inside
+  `prefers-reduced-motion: no-preference` only; the numbers themselves
+  always land instantly for reduced-motion users.
+- **Marker grammar as drawn.** Riders are circular badges carrying the
+  scooter SVG, rotated in 5° steps from fix-to-fix bearings, moved with
+  requestAnimationFrame interpolation capped at 1 s; restaurants are
+  muted squares, drop-offs hollow rings; CARTO Positron `light_nolabels`
+  with a separate `light_only_labels` layer keeps markers above labels;
+  `fitBounds` once, then an explicit Recentre button and Follow toggle
+  that any manual pan switches off; a rider dims at 30 s without a fix
+  and fades out at 60 s — the online rule, made visible.
+- **URL-carried tables.** The orders table keeps every view state in the
+  URL (status, q, page, per) so Back and middle-click work; a page past
+  the end clamps to the last page with a notice; the riders screen
+  filters on `?online=1` with the presence dot shape carrying the state
+  (filled vs hollow), never colour alone.
+- **24-hour hours.** "As of 15:04", "Last update 15:04" and the
+  promised/ready columns all read 24-hour in the display zone, matching
+  `formatWhen`'s clock rather than the ETA's 12-hour phrasing.
+- **Degrade, never die.** Redis down lists every rider offline with a
+  calm notice and keeps the stream ticking counters; a nil support
+  service renders "Delay analysis is unavailable right now."; a surge
+  without the dispatch service answers off with an honest dash radius.
+- **Tag vocabulary duplicated, not shared.** Admin pages load admin.css
+  alone, so the customer pages' status-tag block was copied into it
+  verbatim; the canonical admin copy lives in admin.css.
+
 ## Gopher credit
 
 The Go gopher was designed by Renée French and is used under the
