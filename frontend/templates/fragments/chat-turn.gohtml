@@ -1,1 +1,23 @@
-<!-- fragment stub -->
+{{if .Error}}
+<div class="chat-err" role="note">
+  <p class="chat-err__msg">{{.Error}}</p>
+</div>
+{{else}}
+<div class="chat-turn">
+  <div class="msg msg--user">
+    <p class="msg__text">{{.Question}}</p>
+  </div>
+  <div class="msg msg--bot">
+    <p class="msg__text">{{.Answer}}</p>
+    {{if .HasOrder}}
+    <ul class="chat-meta">
+      {{if .OrderShort}}<li class="chat-meta__chip">Order {{.OrderShort}}</li>{{end}}
+      {{if .StatusWord}}<li class="chat-meta__chip">{{.StatusWord}}</li>{{end}}
+      {{if .HasETA}}<li class="chat-meta__chip">ETA {{when .ETA}}</li>{{end}}
+      {{if .HasDelay}}<li class="chat-meta__chip chat-meta__chip--delay">{{.DelayWord}}</li>{{end}}
+    </ul>
+    {{end}}
+    <span class="chat-badge chat-badge--{{.SourceClass}}">{{.SourceLabel}}</span>
+  </div>
+</div>
+{{end}}

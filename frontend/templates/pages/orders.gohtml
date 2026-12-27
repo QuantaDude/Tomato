@@ -1,4 +1,42 @@
 {{template "base" .}}
 {{define "content"}}
-<p>This screen is arriving.</p>
+<section class="orders">
+  <p class="eyebrow">Your orders</p>
+  <h1 class="title">Order history</h1>
+  {{if or .Active .Past}}
+    {{if .Active}}
+    <h2 class="orders__group">Happening now</h2>
+    <ul class="orows">
+      {{range .Active}}{{template "orow" .}}{{end}}
+    </ul>
+    {{end}}
+    {{if .Past}}
+    <h2 class="orders__group">Earlier</h2>
+    <ul class="orows">
+      {{range .Past}}{{template "orow" .}}{{end}}
+    </ul>
+    {{end}}
+  {{else}}
+  <div class="empty">
+    <img class="empty__art" src="/static/assets/gopher-empty.webp" alt="" width="280" height="266">
+    <p class="empty__title">No orders yet — browse restaurants.</p>
+    <a class="btn btn--primary" href="/">Browse restaurants</a>
+  </div>
+  {{end}}
+</section>
+{{end}}
+{{define "orow"}}
+<li class="orows__item">
+  <a class="orow" href="/orders/{{.ID}}">
+    <span class="orow__main">
+      <span class="orow__name">{{.Restaurant}}</span>
+      <span class="orow__meta">{{.Items}} · {{.When}}</span>
+    </span>
+    <span class="orow__side">
+      <span class="tag {{.StatusTag}}">{{.Status}}</span>
+      <span class="orow__total">{{.Total}}</span>
+    </span>
+    {{if .Track}}<span class="orow__track">Track</span>{{end}}
+  </a>
+</li>
 {{end}}

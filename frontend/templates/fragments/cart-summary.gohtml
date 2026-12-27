@@ -1,1 +1,18 @@
-<!-- fragment stub -->
+{{if .Error}}
+<p class="sumrows__error">{{.Error}}</p>
+{{else}}
+<div class="sumrows">
+  <p class="sumrows__rest">From {{.RestaurantName}}</p>
+  {{range .Rows}}
+  <div class="sumrows__row" data-item="{{.ItemID}}" data-qty="{{.Qty}}">
+    <span class="sumrows__name">{{.Name}}</span>
+    <span class="sumrows__qty numeric">× {{.Qty}}</span>
+    <span class="sumrows__unit numeric">{{inr .UnitPrice}}</span>
+    <span class="sumrows__line numeric">{{inr .LineTotal}}</span>
+  </div>
+  {{end}}
+  <p class="sumrows__subtotal">Items <span class="numeric">{{inr .ItemsTotal}}</span></p>
+  <p class="sumrows__total" data-total="{{inr .Total}}">Total <span class="numeric">{{inr .Total}}</span></p>
+  <p class="sumrows__count">{{.Count}} items</p>
+</div>
+{{end}}
