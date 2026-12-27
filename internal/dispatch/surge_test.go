@@ -340,8 +340,11 @@ func TestSurgeRingReachesPastRidersGatedByHeldDrops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
-	if !state.Surge || state.Waiting != 5 || state.FreeSlots != 2 {
-		t.Fatalf("state = %+v, want surge with 5 waiting against 2 reachable slots", state)
+	// the two held riders' spare slots fail the hard rule for the waiting
+	// drops, so they are not supply either (88): free is zero and the surge
+	// the widened ring must trigger is priced against real supply
+	if !state.Surge || state.Waiting != 5 || state.FreeSlots != 0 {
+		t.Fatalf("state = %+v, want surge with 5 waiting against 0 usable slots", state)
 	}
 
 	// the cached quiet measurement from the setup must not mask the surge
@@ -389,5 +392,57 @@ func TestSurgeStopIsLoggedOnlyAfterASurge(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "surge started") {
 		t.Fatalf("surging logs = %q, want a surge started line", got)
+	}
+}
+
+// TestSurgeIgnoresSlotsTheBatchingRuleRejects: five near riders each hold
+// one order whose drop is far from the waiting drops, so their spare
+// slots are unusable supply — five waiting against five phantom slots
+// would read as served, no surge, and the idle rider past the normal
+// ring is never offered anything.
+func TestSurgeIgnoresSlotsTheBatchingRuleRejects(t *testing.T) {
+	env, _ := newSurgeEnv(t, 6, true)
+	kitchen := env.restaurant
+
+	// five riders inside the normal ring, each holding one order; the
+	// held drops sit pairwise 2.4 km apart and 2.7 km north of the waiting
+	// drop, so the hard rule rejects every one of their spare slots
+	emptyLat := 28.640
+	for i := 0; i < 5; i++ {
+		env.pingRider(t, env.riders[i], 100+50*float64(i))
+		held := env.readyOrderAt(t, kitchen, orders.Drop{
+			Lat: 28.615, Lng: 77.155 + 0.025*float64(i)})
+		env.assignTo(t, held, env.riders[i])
+	}
+	// the only usable supply: an idle rider at 7 km, outside every normal ring
+	env.pingRider(t, env.riders[5], 7000)
+
+	var target uuid.UUID
+	for i := 0; i < 5; i++ {
+		order := env.readyOrderAt(t, kitchen, orders.Drop{Lat: emptyLat, Lng: 77.2295})
+		target = order.ID
+	}
+
+	state, err := env.service.SurgeAt(context.Background(), 28.61, 77.20)
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if !state.Surge || state.FreeSlots != 0 {
+		t.Fatalf("state = %+v, want surge with 0 usable slots behind 5 waiting", state)
+	}
+
+	// the cached quiet measurement from the setup must not mask the surge
+	env.service.surgeMu.Lock()
+	entry := env.service.surgeCache[env.restaurant.ID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[env.restaurant.ID] = entry
+	env.service.surgeMu.Unlock()
+
+	if err := env.service.DispatchReady(context.Background(), target.String()); err != nil {
+		t.Fatalf("dispatch under surge: %v", err)
+	}
+	offers := env.offersForOrder(t, target)
+	if len(offers) != 1 || offers[0].Rider != env.riders[5].ID {
+		t.Fatalf("offers = %+v, want one to the idle 7 km rider the widened ring reaches", offers)
 	}
 }

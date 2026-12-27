@@ -248,6 +248,7 @@ func (s *Service) surgeState(ctx context.Context, restaurantID uuid.UUID, lat, l
 	normal := s.settings.Rings[len(s.settings.Rings)-1]
 	state, err := measureSurge(ctx, s.db, s.redis, surge.MeasureInput{
 		Lat: lat, Lng: lng, NormalRadiusKm: normal, MaxWait: s.settings.MaxWait,
+		BatchDropM: s.batchDropM(),
 	}, s.settings.Surge)
 	if err != nil {
 		return surge.State{}, err
@@ -277,6 +278,7 @@ func (s *Service) SurgeAt(ctx context.Context, lat, lng float64) (surge.State, e
 	normal := s.settings.Rings[len(s.settings.Rings)-1]
 	return measureSurge(ctx, s.db, s.redis, surge.MeasureInput{
 		Lat: lat, Lng: lng, NormalRadiusKm: normal, MaxWait: s.settings.MaxWait,
+		BatchDropM: s.batchDropM(),
 	}, s.settings.Surge)
 }
 
@@ -686,4 +688,14 @@ func (s *Service) Reconcile(ctx context.Context) error {
 // sqlSeconds renders a duration the interval casts understand.
 func sqlSeconds(d time.Duration) string {
 	return fmt.Sprintf("%d seconds", int64(d/time.Second))
+}
+
+// batchDropM exposes the hard rule's threshold to the surge measurement:
+// zero when batching is off, so its supply count falls back to today's
+// shape and never prices a rule the dispatch cannot apply.
+func (s *Service) batchDropM() float64 {
+	if !s.settings.Batching.Enabled {
+		return 0
+	}
+	return s.settings.Batching.DropM
 }
