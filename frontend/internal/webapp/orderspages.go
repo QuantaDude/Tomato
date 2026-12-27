@@ -92,6 +92,9 @@ type TrackData struct {
 		At      string `json:"at,omitempty"`
 		Minutes int    `json:"minutes"`
 	} `json:"eta"`
+	// Zone is the display zone's IANA name; the page's JS formats
+	// live ETAs with it so browser and server agree.
+	Zone string `json:"zone,omitempty"`
 }
 
 // orderPageData feeds one order's page.
@@ -253,6 +256,7 @@ func (s *Server) renderOrderPage(w http.ResponseWriter, r *http.Request,
 func (s *Server) trackData(order orders.Order, spot restaurantSpot, data orderPageData) TrackData {
 	var bridge TrackData
 	bridge.OrderID = order.ID.String()
+	bridge.Zone = s.zone().String()
 	bridge.Status = string(order.Status)
 	bridge.Terminal = data.Terminal
 	bridge.CanCancel = data.CanCancel

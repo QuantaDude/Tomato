@@ -685,15 +685,25 @@
     }
   }
 
+  // the bridge carries the server's display zone: browser clock and
+  // server-rendered times must never disagree (DECISIONS 75)
   function clock(d) {
-    var h = d.getHours();
-    var m = d.getMinutes();
-    var ampm = h < 12 ? "am" : "pm";
-    h = h % 12;
-    if (h === 0) {
-      h = 12;
+    var opts = { hour: "numeric", minute: "2-digit", hour12: true };
+    if (cfg.zone) {
+      opts.timeZone = cfg.zone;
     }
-    return h + ":" + (m < 10 ? "0" + m : m) + " " + ampm;
+    try {
+      return new Intl.DateTimeFormat("en-IN", opts).format(d);
+    } catch (e) {
+      var h = d.getHours();
+      var m = d.getMinutes();
+      var ampm = h < 12 ? "am" : "pm";
+      h = h % 12;
+      if (h === 0) {
+        h = 12;
+      }
+      return h + ":" + (m < 10 ? "0" + m : m) + " " + ampm;
+    }
   }
 
   function ageWords(when) {
