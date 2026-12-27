@@ -14,8 +14,9 @@ import (
 	"github.com/quantadude/tomato/internal/platform/redis"
 )
 
-// openTestRedis connects to a dedicated logical database (default 11) so
-// the tracking tests never touch db 0 or another package's database.
+// openTestRedis connects to a dedicated logical database (default 1)
+// so the tracking tests never touch db 0 or another package's database:
+// dispatch owns db 11, and both packages FlushDB their own.
 // The database is flushed on open, so tests must not run in parallel.
 func openTestRedis(t *testing.T) *goredis.Client {
 	t.Helper()
@@ -23,7 +24,7 @@ func openTestRedis(t *testing.T) *goredis.Client {
 	if addr == "" {
 		t.Skip("REDIS_ADDR not set; skipping Redis test")
 	}
-	db := 11
+	db := 1
 	if raw := os.Getenv("TEST_TRACKING_REDIS_DB"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 {
