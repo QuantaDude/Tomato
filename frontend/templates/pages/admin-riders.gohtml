@@ -4,9 +4,52 @@
   <p class="eyebrow">Riders</p>
   <h1 class="title">Riders</h1>
 </div>
+
+{{if .Notice}}
+<p class="fleet-note" role="note">{{.Notice}}</p>
+{{end}}
+
+<p class="fleet-summary"><span class="fleet-summary__stat numeric">{{.SummaryOnline}}</span><span aria-hidden="true"> · </span><span class="fleet-summary__stat numeric">{{.SummaryBusy}}</span><span aria-hidden="true"> · </span><span class="fleet-summary__stat numeric">{{.SummaryLoad}}</span></p>
+
+<div class="fleet-filters">
+  {{if .OnlineFilter}}
+  <a class="fleet-chip" href="/admin/riders">Online only{{icon "close"}}</a>
+  <a class="fleet-clear" href="/admin/riders">Clear all</a>
+  {{end}}
+  <p class="fleet-count" aria-live="polite">{{.ResultCount}}</p>
+</div>
+
+{{if .Rows}}
+<div class="fleet-table" role="table" aria-label="Riders">
+  <div class="fleet-row fleet-row--head" role="row">
+    <span class="fleet-cell fleet-cell--head fleet-cell--rider" role="columnheader">Rider</span>
+    <span class="fleet-cell fleet-cell--head fleet-cell--load" role="columnheader">Load</span>
+    <span class="fleet-cell fleet-cell--head fleet-cell--seen" role="columnheader">Last seen</span>
+  </div>
+  {{range .Rows}}
+  <a class="fleet-row" role="row" href="/admin/map">
+    <span class="fleet-cell fleet-cell--rider" role="cell">
+      <span class="fleet-id" title="{{.Email}}">{{.EmailShort}}</span>
+      <span class="fleet-presence">
+        <span class="fleet-dot{{if .Online}} fleet-dot--on{{else}} fleet-dot--off{{end}}" aria-hidden="true"></span>
+        <span>{{if .Online}}Online{{else}}Offline{{end}}</span>
+      </span>
+    </span>
+    <span class="fleet-cell fleet-cell--load" role="cell">
+      <span class="fleet-loadtxt numeric">{{.LoadText}}</span>
+      <span class="fleet-bar" role="img" aria-label="Load {{.LoadText}} of capacity">
+        <span class="fleet-bar__fill" style="width: {{.FillPct}}%"></span>
+      </span>
+    </span>
+    <span class="fleet-cell fleet-cell--seen" role="cell">{{.LastSeen}}</span>
+  </a>
+  {{end}}
+</div>
+{{else}}
 <section class="panel panel--empty">
   <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
-  <h2 class="panel__title">The riders table arrives with this patch</h2>
-  <p class="panel__text">Online state, load versus capacity and last seen land with the fleet slice.</p>
+  <h2 class="panel__title">{{if .OnlineFilter}}No riders are online right now{{else}}No riders are registered yet{{end}}</h2>
+  <p class="panel__text">{{if .OnlineFilter}}A rider appears here within a minute of their first ping.{{else}}Rider accounts appear here as soon as they register.{{end}}</p>
 </section>
+{{end}}
 {{end}}

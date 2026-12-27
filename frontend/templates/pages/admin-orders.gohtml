@@ -4,9 +4,101 @@
   <p class="eyebrow">Orders</p>
   <h1 class="title">Orders</h1>
 </div>
-<section class="panel panel--empty">
-  <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
-  <h2 class="panel__title">The orders table arrives with this patch</h2>
-  <p class="panel__text">Search, the status filter and the paginated table land with the orders slice.</p>
+
+<section class="tbl-bar">
+  <form class="tbl-search" method="get" action="/admin/orders" role="search">
+    {{if .Status}}<input type="hidden" name="status" value="{{.Status}}">{{end}}
+    {{icon "search"}}
+    <input class="tbl-search__input" type="search" id="tbl-q" name="q" value="{{.Q}}"
+           maxlength="100" placeholder="Order id, email or restaurant"
+           aria-label="Search orders by id, email or restaurant">
+    <button class="btn btn--ghost btn--small" type="submit">Search</button>
+  </form>
+  <form class="tbl-filter" method="get" action="/admin/orders" id="tbl-filter">
+    {{if .Q}}<input type="hidden" name="q" value="{{.Q}}">{{end}}
+    <label class="tbl-filter__label" for="tbl-status">Status</label>
+    <select class="tbl-filter__select" id="tbl-status" name="status">
+      {{range .Options}}
+      <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Word}} ({{.Count}})</option>
+      {{end}}
+    </select>
+    <noscript><button class="btn btn--ghost btn--small" type="submit">Apply</button></noscript>
+  </form>
 </section>
+
+{{if or .ChipStatus .ChipSearch}}
+<div class="tbl-chips">
+  {{if .ChipStatus}}
+  <a class="tbl-chip" href="{{.ChipStatusHref}}">{{.ChipStatusLabel}} {{icon "close"}}</a>
+  {{end}}
+  {{if .ChipSearch}}
+  <a class="tbl-chip" href="{{.ChipSearchHref}}">Search: {{.ChipSearchLabel}} {{icon "close"}}</a>
+  {{end}}
+  <a class="tbl-chip tbl-chip--clear" href="/admin/orders">Clear all</a>
+</div>
+{{end}}
+
+<p class="tbl-count" aria-live="polite">{{.CountText}}</p>
+{{if .Notice}}
+<div class="tbl-note" role="note">{{.Notice}}</div>
+{{end}}
+
+{{if .Rows}}
+<div class="tbl">
+  <div class="tbl-head">
+    <span class="tbl-h">Order</span>
+    <span class="tbl-h">Restaurant</span>
+    <span class="tbl-h">Customer</span>
+    <span class="tbl-h">Status</span>
+    <span class="tbl-h tbl-h--num">Total</span>
+    <span class="tbl-h tbl-h--num">Created</span>
+    <span class="tbl-h tbl-h--num tbl-h--promised">Promised</span>
+  </div>
+  <div class="tbl-body">
+    {{range .Rows}}
+    <a class="tbl-row" href="{{.Href}}" title="Order {{.ID}}" aria-label="Order {{.ID}}">
+      <span class="tbl-c tbl-c--id">{{.IDShort}}</span>
+      <span class="tbl-c">{{.Restaurant}}</span>
+      <span class="tbl-c">{{.Customer}}</span>
+      <span class="tbl-c tbl-c--status"><span class="tag {{.StatusTag}}">{{.StatusWord}}</span></span>
+      <span class="tbl-c tbl-c--num">{{.Total}}</span>
+      <span class="tbl-c tbl-c--num">{{.CreatedWhen}}</span>
+      <span class="tbl-c tbl-c--num tbl-c--promised">{{.PromisedWhen}}</span>
+    </a>
+    {{end}}
+  </div>
+</div>
+{{else}}
+<section class="panel panel--empty">
+  <img class="panel__mascot" src="/static/assets/gopher-empty.webp" alt="" width="420" height="384">
+  {{if .Q}}
+  <h2 class="panel__title">No orders match {{.Q}}.</h2>
+  <p class="panel__text"><a class="link" href="{{.ChipSearchHref}}">Clear search</a></p>
+  {{else if .Status}}
+  <h2 class="panel__title">No orders match this filter.</h2>
+  {{else}}
+  <h2 class="panel__title">No orders yet.</h2>
+  {{end}}
+</section>
+{{end}}
+
+<nav class="tbl-pages" aria-label="Orders pages">
+  {{if .HasPrev}}<a class="tbl-page" href="{{.Prev.Href}}">Previous</a>
+  {{else}}<span class="tbl-page tbl-page--off">Previous</span>{{end}}
+  {{range .Pages}}
+  <a class="tbl-page{{if .Current}} tbl-page--current{{end}}" href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>
+  {{end}}
+  {{if .HasNext}}<a class="tbl-page" href="{{.Next.Href}}">Next</a>
+  {{else}}<span class="tbl-page tbl-page--off">Next</span>{{end}}
+</nav>
+
+<div class="tbl-foot">
+  <p class="tbl-viewing">{{.ViewingText}}</p>
+  <div class="tbl-per">
+    <span class="tbl-per__label">Per page</span>
+    {{range .PerLinks}}
+    <a class="tbl-per__link{{if .Current}} tbl-per__link--current{{end}}" href="{{.Href}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>
+    {{end}}
+  </div>
+</div>
 {{end}}

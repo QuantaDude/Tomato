@@ -4,9 +4,51 @@
   <p class="eyebrow">Live map</p>
   <h1 class="title">Live map</h1>
 </div>
-<section class="panel panel--empty">
-  <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
-  <h2 class="panel__title">The fleet map arrives with this patch</h2>
-  <p class="panel__text">Riders, restaurants and drop-offs over the live stream land with the fleet slice.</p>
-</section>
+
+<div class="fmap-stage">
+  <div id="fmap" role="application" aria-label="Live fleet map"></div>
+  <noscript><p class="fmap-noscript" role="note">The live map needs JavaScript. The rider list below carries each rider's last known position.</p></noscript>
+</div>
+
+<div class="fmap-bar">
+  <span class="fmap-chip fmap-chip--live" id="fmap-chip">Live</span>
+  <span class="fmap-updated" id="fmap-updated" aria-live="polite">Last update {{.UpdatedWhen}}</span>
+  <button class="btn btn--ghost btn--small fmap-recentre" id="fmap-recentre" type="button">{{icon "refresh"}} Recentre</button>
+  <button class="fmap-follow" id="fmap-follow" type="button" aria-pressed="false">Follow</button>
+  <div class="fmap-legend" aria-label="Map legend">
+    <span class="fmap-legend__item"><span class="fmap-legend__swatch fmap-legend__swatch--rider" aria-hidden="true"></span>Rider</span>
+    <span class="fmap-legend__item"><span class="fmap-legend__swatch fmap-legend__swatch--rest" aria-hidden="true"></span>Restaurant</span>
+    <span class="fmap-legend__item"><span class="fmap-legend__swatch fmap-legend__swatch--drop" aria-hidden="true"></span>Drop-off</span>
+  </div>
+</div>
+
+<details class="fleet-list">
+  <summary class="fleet-list__summary">Rider list · last known positions</summary>
+  {{if .Fleet}}
+  <table class="fleet-list__table">
+    <thead>
+      <tr>
+        <th scope="col">Rider</th>
+        <th scope="col">Position</th>
+        <th scope="col">Last seen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Fleet}}
+      <tr>
+        <td class="fleet-list__rider"{{if .Email}} title="{{.Email}}"{{end}}>{{.EmailShort}}</td>
+        <td class="fleet-list__pos numeric">{{.Position}}</td>
+        <td>{{if .LastSeen}}{{.LastSeen}}{{else}}Never{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  <p class="fleet-list__empty">No riders are on the road right now.</p>
+  {{end}}
+</details>
+
+<script type="application/json" id="map-data">{{.Bridge}}</script>
+<link rel="stylesheet" href="/static/lib/leaflet.css">
+<script src="/static/lib/leaflet.js" defer></script>
 {{end}}

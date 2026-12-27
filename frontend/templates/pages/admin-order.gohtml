@@ -2,11 +2,79 @@
 {{define "content"}}
 <div class="ops__head">
   <p class="eyebrow">Orders</p>
-  <h1 class="title">Order</h1>
+  <h1 class="title">Order {{.IDShort}}</h1>
 </div>
-<section class="panel panel--empty">
-  <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
-  <h2 class="panel__title">The order detail page arrives with this patch</h2>
-  <p class="panel__text">The status events and the offer history land with the orders slice.</p>
+
+<section class="tbl-detail">
+  <div class="tbl-detail__status">
+    <span class="tag {{.StatusTag}} tbl-detail__tag">{{.StatusWord}}</span>
+    <p class="tbl-detail__promised">Promised {{.PromisedWhen}}</p>
+    {{if .LateLine}}<p class="tbl-detail__late">{{.LateLine}}</p>{{end}}
+  </div>
+
+  <dl class="tbl-meta">
+    <div class="tbl-meta__row"><dt>Customer</dt><dd>{{.Customer}}</dd></div>
+    <div class="tbl-meta__row"><dt>Restaurant</dt><dd>{{.Restaurant}}</dd></div>
+    <div class="tbl-meta__row"><dt>Total</dt><dd class="numeric">{{.Total}}</dd></div>
+    <div class="tbl-meta__row"><dt>Payment</dt><dd>{{.PaymentWord}}</dd></div>
+    <div class="tbl-meta__row"><dt>Live ETA</dt><dd>{{.ETAWhen}}</dd></div>
+    <div class="tbl-meta__row"><dt>Rider</dt><dd>{{.RiderEmail}}</dd></div>
+    <div class="tbl-meta__row"><dt>Order id</dt><dd class="numeric">{{.ID}}</dd></div>
+  </dl>
+
+  <h2 class="tbl-section">Event log</h2>
+  {{if .Events}}
+  <ol class="tbl-events">
+    {{range .Events}}
+    <li class="tbl-events__row">
+      <span class="tbl-events__words">{{.Words}}</span>
+      <span class="tbl-events__actor">{{.Actor}}</span>
+      <span class="tbl-events__when">{{.When}}</span>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <p class="tbl-empty">No events were recorded yet.</p>
+  {{end}}
+
+  <h2 class="tbl-section">Offers</h2>
+  {{if .Offers}}
+  <div class="tbl-offers">
+    <div class="tbl-offers__head">
+      <span>Rider</span>
+      <span>Status</span>
+      <span>Made</span>
+      <span>Answered</span>
+      <span>Expires</span>
+    </div>
+    <div class="tbl-offers__body">
+      {{range .Offers}}
+      <div class="tbl-offers__row">
+        <span class="tbl-offers__rider">{{.Rider}}</span>
+        <span class="tbl-offers__status"><span class="tag {{.StatusTag}}">{{.StatusWord}}</span></span>
+        <span class="tbl-offers__num">{{.CreatedWhen}}</span>
+        <span class="tbl-offers__num">{{.RespondedWhen}}</span>
+        <span class="tbl-offers__num">{{.ExpiresWhen}}</span>
+      </div>
+      {{end}}
+    </div>
+  </div>
+  {{else}}
+  <p class="tbl-empty">No offers were made yet.</p>
+  {{end}}
+
+  <details class="tbl-receipt">
+    <summary class="tbl-receipt__summary">Receipt</summary>
+    <ul class="tbl-receipt__rows">
+      {{range .Items}}
+      <li class="tbl-receipt__row">
+        <span class="tbl-receipt__qty numeric">{{.Qty}} ×</span>
+        <span class="tbl-receipt__name">{{.Name}}</span>
+        <span class="tbl-receipt__line numeric">{{.Line}}</span>
+      </li>
+      {{end}}
+    </ul>
+    <p class="tbl-receipt__total">Total <span class="tbl-receipt__sum numeric">{{.Total}}</span></p>
+  </details>
 </section>
 {{end}}

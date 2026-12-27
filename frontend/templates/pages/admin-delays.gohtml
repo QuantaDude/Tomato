@@ -4,9 +4,73 @@
   <p class="eyebrow">Delays &amp; surge</p>
   <h1 class="title">Delays &amp; surge</h1>
 </div>
-<section class="panel panel--empty">
-  <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
-  <h2 class="panel__title">The delays and surge page arrives with this patch</h2>
-  <p class="panel__text">Delay reasons and the surge state land with the delays slice.</p>
+
+{{if .HasLate}}
+<section class="panel dly-late" aria-labelledby="dly-late-title">
+  <div class="dly-late__head">
+    <h2 class="dly-late__title" id="dly-late-title">Orders running late</h2>
+    <p class="dly-late__note">Every undelivered order past its promised time, most overdue first.</p>
+  </div>
+  <div class="dly-scroll">
+    <table class="dly-table">
+      <thead>
+        <tr>
+          <th scope="col">Order</th>
+          <th scope="col">Customer</th>
+          <th scope="col">Status</th>
+          <th scope="col">Promised</th>
+          <th scope="col" class="dly-num">Minutes late</th>
+          <th scope="col">Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Late}}<tr>
+          <td><a class="dly-order" href="/admin/orders/{{.OrderID}}" title="Order {{.OrderID}}">{{.OrderIDShort}}</a></td>
+          <td>{{.Customer}}</td>
+          <td><span class="tag {{.StatusTag}}">{{.StatusWord}}</span></td>
+          <td class="dly-when">{{.PromisedWhen}}</td>
+          <td class="dly-num dly-min">{{.MinutesLate}}</td>
+          <td><span class="dly-reason {{.ReasonTag}}">{{.Reason}}</span></td>
+        </tr>{{end}}
+      </tbody>
+    </table>
+  </div>
+  {{if .Truncated}}<p class="dly-truncated">Showing the 100 most overdue.</p>{{end}}
 </section>
+{{else}}
+<section class="panel panel--empty dly-late">
+  <img src="/static/assets/gopher-empty.webp" alt="" width="420" height="384" class="panel__mascot">
+  <h2 class="panel__title">No orders are running late.</h2>
+  <p class="panel__text">Every undelivered order is still inside its promised time.</p>
+  <p class="dly-late__back"><a class="btn btn--ghost" href="/admin">Back to overview</a></p>
+</section>
+{{end}}
+
+<div class="dly-row">
+  <section class="panel surge" aria-labelledby="surge-title">
+    <h2 class="surge__title" id="surge-title">Surge</h2>
+    <p class="surge__state{{if .Surge.Surge}} surge__state--on{{end}}">{{.SurgeStateWord}}</p>
+    <dl class="surge__facts">
+      <div class="surge__fact"><dt>Waiting orders</dt><dd class="dly-num">{{.Surge.Waiting}}</dd></div>
+      <div class="surge__fact"><dt>Free rider slots</dt><dd class="dly-num">{{.Surge.FreeSlots}}</dd></div>
+      <div class="surge__fact"><dt>Search radius</dt><dd class="dly-num">{{.SurgeRadiusWord}}</dd></div>
+    </dl>
+    <p class="surge__explain">A surge means there are more ready orders waiting inside the 8 km ring than fresh riders' free slots inside the normal dispatch radius, with at least 5 orders waiting. When a surge turns on, dispatch searches a wider ring, up to 10 km. It relaxes when the waiting count drops.</p>
+  </section>
+
+  <section class="panel dly-waiting" aria-labelledby="dly-waiting-title">
+    <h2 class="dly-waiting__title" id="dly-waiting-title">Waiting for a rider</h2>
+    {{if .HasWaiting}}
+    <ul class="dly-waitlist">
+      {{range .Waiting}}<li class="dly-waitrow">
+        <a class="dly-order" href="/admin/orders/{{.OrderID}}" title="Order {{.OrderID}}">{{.OrderIDShort}}</a>
+        <span class="dly-waitrow__rest">{{.Restaurant}}</span>
+        <span class="dly-waitrow__when dly-when">{{.ReadyWhen}}</span>
+      </li>{{end}}
+    </ul>
+    {{else}}
+    <p class="dly-waiting__empty">No orders are waiting for a rider.</p>
+    {{end}}
+  </section>
+</div>
 {{end}}
