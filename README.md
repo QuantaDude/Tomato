@@ -1,14 +1,17 @@
 # Tomato
 
-Order dispatch and live rider tracking backend made in Golang, with a React front-end which is planned.
+Order dispatch and live rider tracking backend made in Golang, with a HTMX front-end which is mostly finished.
 
 ## Live
 
-- API: <https://roop-dev.space> and <https://app.roop-dev.space> — both
-  hostnames front the same deployment; liveness at `/healthz`, readiness at
+- API: <https://roop-dev.space> liveness at `/healthz`, readiness at
   `/readyz`.
 - API docs: <https://roop-dev.space/docs> (Swagger UI), raw spec at
   <https://roop-dev.space/openapi.yaml>.
+- Web app:  <https://app.roop-dev.space> made using HTMX, Go templates,
+  and minimal JavaScript.
+- admin operations endpoint is: <https://app.roop-dev.space/admin> ,
+  email: admin@roop-dev.space password: 6de08001bd2079a296d2ee746925ea9e
 - Cross-origin: the API answers browser requests from both origins —
   preflights get `204` with the allow headers and an allowed origin is
   echoed exactly — so a front-end served from either host can call the
