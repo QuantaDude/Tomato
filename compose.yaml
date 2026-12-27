@@ -37,7 +37,7 @@ services:
       DATABASE_URL: postgres://tomato:tomato@postgres:5432/tomato?sslmode=disable
       REDIS_ADDR: redis:6379
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
