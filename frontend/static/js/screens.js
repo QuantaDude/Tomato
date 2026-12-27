@@ -815,10 +815,8 @@
     if (recentre) {
       recentre.addEventListener("click", function () { setFollow(true); });
     }
-    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }).addTo(map);
+    // no tile server exists: the drawn grid keeps the map honest offline,
+    // the same stand-in the checkout map uses
     window.L.marker([cfg.restaurant.lat, cfg.restaurant.lng], {
       title: cfg.restaurant.name, icon: pinIcon("restaurant")
     }).addTo(map);

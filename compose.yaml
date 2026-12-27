@@ -68,6 +68,8 @@ services:
     build:
       context: .
       target: web
+    profiles:
+      - "web"
     env_file:
       - .env
     environment:

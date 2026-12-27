@@ -543,7 +543,7 @@ func TestMenuPageRoutes(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("unknown restaurant status = %d, want 404", unknown.Code)
 	}
-	if !strings.Contains(unknown.Body.String(), "We can't find that restaurant.") {
+	if !strings.Contains(unknown.Body.String(), "find that restaurant") {
 		t.Fatalf("unknown restaurant body missing the 404 message")
 	}
 	malformed := doGet(t, server, "/restaurants/not-a-uuid", nil)

@@ -2,6 +2,7 @@
 {{define "content"}}
 <div class="menu" data-restaurant="{{.Restaurant.ID}}" data-restaurant-name="{{.Restaurant.Name}}">
   <header class="menu__head">
+    <img class="menu__avatar" src="/static/assets/gopher-chef.webp" alt="" width="72" height="72">
     <p class="eyebrow">{{.Restaurant.Cuisine}}</p>
     <h1 class="title menu__title">{{.Restaurant.Name}}</h1>
     <p class="menu__meta">{{.Restaurant.Rating}} ★ · {{.Restaurant.ETAMin}}–{{.Restaurant.ETAMax}} min · {{.Restaurant.PriceBand}}</p>

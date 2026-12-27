@@ -124,7 +124,7 @@ func TestApplySkipsVersionsMigrateShRecorded(t *testing.T) {
 		t.Fatalf("read first migration: %v", err)
 	}
 	if _, err := pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+                version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		t.Fatalf("create schema_migrations: %v", err)
 	}
 	if err := postgres.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -191,7 +191,7 @@ func TestApplyLowercasesStoredEmailsAndPinsThem(t *testing.T) {
 	// a pre-migration database: 000001 to 000003 applied the way
 	// scripts/migrate.sh applies them, holding a mixed-case email
 	if _, err := pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+                version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		t.Fatalf("create schema_migrations: %v", err)
 	}
 	for _, version := range []string{
@@ -217,13 +217,17 @@ func TestApplyLowercasesStoredEmailsAndPinsThem(t *testing.T) {
 		t.Fatalf("insert mixed-case user: %v", err)
 	}
 
-	// Apply runs exactly 000004 and folds the stored spelling
+	// Apply runs every migration newer than 000003 and folds the spelling
 	applied, err := Apply(context.Background(), schemaURL)
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if applied != 1 {
-		t.Fatalf("Apply() applied = %d, want 1 (only 000004)", applied)
+	newer, err := migrationsNewerThan("000003_rider_dispatch_fairness")
+	if err != nil {
+		t.Fatalf("count newer migrations: %v", err)
+	}
+	if applied != newer {
+		t.Fatalf("Apply() applied = %d, want %d (everything after 000003)", applied, newer)
 	}
 	var folded string
 	if err := pool.QueryRow(context.Background(),
@@ -261,4 +265,16 @@ func embeddedUpFiles() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// migrationsNewerThan counts .up.sql files sorting after the named one,
+// so a pre-migration scenario keeps its expectation as migrations grow.
+func migrationsNewerThan(after string) (int, error) {
+	count := 0
+	for _, name := range embeddedUpFiles() {
+		if strings.Compare(name, after+".up.sql") > 0 {
+			count++
+		}
+	}
+	return count, nil
 }

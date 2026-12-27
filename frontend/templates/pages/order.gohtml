@@ -5,6 +5,7 @@
   <div class="notice" role="note">{{.Notice}}</div>
   {{end}}
   <header class="track__head">
+    <img class="track__avatar" src="/static/assets/gopher-delivery.webp" alt="" width="72" height="72">
     <p class="eyebrow">Order</p>
     <h1 class="title">{{.RestaurantName}}</h1>
     <p class="track__meta">Placed {{when .Order.CreatedAt}} · {{.Total}}</p>

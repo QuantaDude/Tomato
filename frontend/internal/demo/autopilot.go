@@ -388,8 +388,10 @@ func transitionAndPublish(ctx context.Context, deps Deps,
 }
 
 func distanceM(a, b point) float64 {
+	// longitude shrinks with cos(lat): an unscaled degree would read east-
+	// west hops ~12% long at the demo latitude
 	dLat := (a.Lat - b.Lat) * metresPerDeg
-	dLng := (a.Lng - b.Lng) * metresPerDeg
+	dLng := (a.Lng - b.Lng) * metresPerDeg * math.Cos(a.Lat*math.Pi/180)
 	return math.Hypot(dLat, dLng)
 }
 

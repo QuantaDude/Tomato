@@ -245,7 +245,7 @@ func (s *Server) renderOrderPage(w http.ResponseWriter, r *http.Request,
 	}
 
 	data.Track = s.trackData(order, spot, data)
-	s.renderPage(w, "order.gohtml", http.StatusOK, data)
+	s.renderPage(w, "order.gohtml", status, data)
 }
 
 // trackData fills the #track-data bridge from the same reads the page

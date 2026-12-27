@@ -66,6 +66,7 @@
 /* ---- menu: header, sticky category bar ---- */
 .menu { display: flex; flex-direction: column; gap: var(--gap); }
 .menu__head { margin-bottom: 0; }
+.menu__avatar { display: block; margin-bottom: 8px; }
 .menu__title { margin: 0 0 4px; }
 .menu__meta {
   margin: 0; color: var(--muted);
@@ -82,7 +83,7 @@
 }
 .catbar__chip {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  min-height: 40px; padding: 6px 16px;
+  min-height: var(--target); padding: 6px 16px;
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--line); border-radius: 999px;
   font-size: var(--fs-secondary); font-weight: 600; text-decoration: none;
@@ -125,8 +126,6 @@
   font: inherit; font-weight: 700; cursor: pointer;
 }
 .stepper__btn:hover { border-color: var(--ink); }
-/* author display rules must beat the hidden attribute's UA rule */
-.stepper__btn[hidden], .stepper[hidden] { display: none; }
 .stepper__btn--add {
   width: 100%;
   background: var(--tomato-bright); color: #fff; border-color: transparent;
@@ -413,6 +412,8 @@
 /* ---- order page ---- */
 .track__head { margin-bottom: 14px; }
 .track__meta { margin: 0 0 10px; color: var(--muted); font-size: var(--fs-secondary); }
+.track__head .title { margin: 0 0 4px; }
+.track__avatar { display: block; margin-bottom: 8px; }
 .track__statusline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 .livechip {
@@ -456,7 +457,10 @@
   height: 280px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--paper);
+  /* no tile server exists: a drawn grid still shows the map moving */
+  background:
+    repeating-linear-gradient(90deg, var(--paper) 0 39px, var(--line) 39px 40px),
+    repeating-linear-gradient(0deg, var(--paper) 0 39px, var(--line) 39px 40px);
   /* keep Leaflet's high z-index panes inside the map's own stacking
      context, or they paint over the sticky topbar */
   position: relative; z-index: 0;
@@ -830,3 +834,7 @@
     transform: none;
   }
 }
+
+/* author display rules must beat the hidden attribute's UA rule; this
+ * late rule wins the specificity tie against every earlier class */
+[hidden] { display: none; }

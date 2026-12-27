@@ -7,10 +7,10 @@ for live updates. No Node, no SPA framework, no build step: templates,
 styles, scripts, fonts and images are embedded with `go:embed` and vendored
 under `frontend/static`.
 
-Phase status: **frontend-1-foundation** — research (`DESIGN.md`), the `web`
-binary, layouts, assets, Docker and compose, sign up / sign in / sign out,
-the admin sign-in and role gate. Customer screens (catalog, cart, checkout,
-tracking, support) arrive in patch 2; the admin dashboard in patch 3.
+Phase status: **frontend-2-customer** — the catalog, cart, checkout,
+order history, live tracking, support chat and demo autopilot are live
+(their design record is in `DESIGN.md`'s patch-2 section); the admin
+dashboard arrives in patch 3.
 
 ## Run it
 
@@ -28,6 +28,22 @@ its own:
 |---|---|---|
 | `WEB_ADDR` | `:8081` | listen address |
 | `WEB_COOKIE_SECURE` | `true` | Secure flag on the session cookie; turn off for plain-http localhost |
+| `WEB_MOCK_PAY` | `true` | the Pay button runs the mock payment in-process through the payments service; the webhook secret never reaches the browser |
+| `WEB_DEMO_AUTOPILOT` | `false` | catalog restaurants accept and ready paid orders, demo riders ping, accept, move and deliver — never on while graders or the simulator share the server |
+| `WEB_CATALOG_SEED` | `true` | idempotently seed the demo catalog at boot |
+| `WEB_CATALOG_RESTAURANTS` | `6` | how many demo restaurants to seed (1–24) |
+| `WEB_CITY_LAT` / `WEB_CITY_LNG` | `DEFAULT_LAT` / `DEFAULT_LNG` | the city centre the catalog seeds around and the maps open on |
+
+The customer screens in this patch: restaurant list at `/`, menu with
+quantity steppers at `/restaurants/{id}`, basket at `/cart`, one-page
+checkout at `/checkout` (map drop-off pick, idempotent Pay), history at
+`/orders`, live tracking at `/orders/{id}` (timeline, map, ETA, cancel
+from PLACED) and support chat at `/support`. The basket holds item ids
+and quantities in the browser only; every price and total it shows is
+rendered server-side from the catalog (`POST /cart/summary`). With the
+demo autopilot on, orders you place progress by themselves; with it off
+they rest at PLACED until a restaurant and rider act, exactly as the
+API's contract says.
 
 ## Reverse proxy
 

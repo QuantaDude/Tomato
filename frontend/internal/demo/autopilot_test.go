@@ -111,10 +111,17 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Cleanup(pool.Close)
 
 	// web_catalog_restaurants is a sibling slice's migration; the demo
-	// only reads restaurant ids from it, so the one column suffices here
+	// only reads restaurant ids, but the full shape keeps the stub and
+	// the real table interchangeable when migrations ran first
 	if _, err := pool.Exec(context.Background(), `
                 CREATE TABLE IF NOT EXISTS web_catalog_restaurants (
-                        restaurant_id UUID PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE
+                        restaurant_id UUID PRIMARY KEY REFERENCES restaurants(id) ON DELETE CASCADE,
+                        cuisine TEXT NOT NULL,
+                        rating NUMERIC(2,1) NOT NULL CHECK (rating BETWEEN 0 AND 5),
+                        eta_minutes_min INT NOT NULL CHECK (eta_minutes_min > 0),
+                        eta_minutes_max INT NOT NULL CHECK (eta_minutes_max >= eta_minutes_min),
+                        price_band TEXT NOT NULL CHECK (price_band IN ('₹','₹₹','₹₹₹')),
+                        sort INT NOT NULL
                 )`); err != nil {
 		t.Fatalf("create stub catalog table: %v", err)
 	}
@@ -255,7 +262,7 @@ func TestDemoRestaurantTickAcceptsThenReadies(t *testing.T) {
 	ctx := context.Background()
 	restaurant := env.register(t, auth.RoleRestaurant, "demo-kitchen@demo.tomato.local", 28.610, 77.200)
 	if _, err := env.pool.Exec(ctx,
-		`INSERT INTO web_catalog_restaurants (restaurant_id) VALUES ($1)`, restaurant); err != nil {
+		`INSERT INTO web_catalog_restaurants (restaurant_id, cuisine, rating, eta_minutes_min, eta_minutes_max, price_band, sort) VALUES ($1, 'Demo', 4.5, 20, 30, '₹₹', 99)`, restaurant); err != nil {
 		t.Fatalf("flag restaurant as catalog: %v", err)
 	}
 	customer := env.register(t, auth.RoleCustomer, "demo-eater@demo.tomato.local", 28.615, 77.205)
@@ -301,7 +308,7 @@ func TestDemoRestaurantTickToleratesEnqueueFailure(t *testing.T) {
 	ctx := context.Background()
 	restaurant := env.register(t, auth.RoleRestaurant, "demo-kitchen-2@demo.tomato.local", 28.610, 77.200)
 	if _, err := env.pool.Exec(ctx,
-		`INSERT INTO web_catalog_restaurants (restaurant_id) VALUES ($1)`, restaurant); err != nil {
+		`INSERT INTO web_catalog_restaurants (restaurant_id, cuisine, rating, eta_minutes_min, eta_minutes_max, price_band, sort) VALUES ($1, 'Demo', 4.5, 20, 30, '₹₹', 99)`, restaurant); err != nil {
 		t.Fatalf("flag restaurant as catalog: %v", err)
 	}
 	customer := env.register(t, auth.RoleCustomer, "demo-eater-2@demo.tomato.local", 28.615, 77.205)

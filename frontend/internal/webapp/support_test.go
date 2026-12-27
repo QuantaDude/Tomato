@@ -172,11 +172,17 @@ func supportSeedRestaurant(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
 	email := "chat-restaurant-" + id.String()[:8] + "@support.test"
-	_, err := pool.Exec(context.Background(), `
-                INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, 'x', 'restaurant');
-                INSERT INTO restaurants (id, name, lat, lng) VALUES ($1, $3, 28.61, 77.21)`,
-		id, email, "Chat Tandoor")
-	if err != nil {
+	ctx := context.Background()
+	// two statements: pgx prepares each Exec, and a prepared statement
+	// accepts only one command
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, 'x', 'restaurant')`,
+		id, email); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO restaurants (id, name, lat, lng) VALUES ($1, $2, 28.61, 77.21)`,
+		id, "Chat Tandoor"); err != nil {
 		t.Fatalf("seed restaurant: %v", err)
 	}
 	return id

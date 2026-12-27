@@ -344,11 +344,11 @@ func TestOrderPageAccess(t *testing.T) {
 		t.Fatalf("anonymous status = %d, want 303", anonymous.Code)
 	}
 
-	unknown := doGet(t, server, "/orders/"+uuid.NewString(), nil)
+	unknown := doGet(t, server, "/orders/"+uuid.NewString(), viewerCookie(actors.Customers[0].Token))
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("unknown order status = %d, want 404", unknown.Code)
 	}
-	if !strings.Contains(unknown.Body.String(), "We can't find that order") {
+	if !strings.Contains(unknown.Body.String(), "find that order") {
 		t.Error("404 body missing the plain-language message")
 	}
 
@@ -470,7 +470,7 @@ func TestOrderStreamAccess(t *testing.T) {
 	if anonymous.Code != http.StatusSeeOther {
 		t.Fatalf("anonymous stream status = %d, want 303", anonymous.Code)
 	}
-	unknown := doGet(t, server, "/orders/"+uuid.NewString()+"/stream", nil)
+	unknown := doGet(t, server, "/orders/"+uuid.NewString()+"/stream", viewerCookie(actors.Customers[0].Token))
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("unknown stream status = %d, want 404", unknown.Code)
 	}

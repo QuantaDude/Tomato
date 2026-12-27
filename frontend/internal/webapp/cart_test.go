@@ -435,14 +435,13 @@ func TestCartSummaryPricesComeFromCatalog(t *testing.T) {
 	}
 	server, pool := newCartTestServer(t, true)
 	seedCatalogForTest(t, pool)
-	restaurant, item, price, _ := firstCatalogItem(t, pool)
+	restaurant, item, _, _ := firstCatalogItem(t, pool)
 
-	cents := func(p string) string {
-		c, err := orders.ParsePrice(p)
-		if err != nil {
-			t.Fatalf("parse %q: %v", p, err)
-		}
-		return orders.FormatCents(c * 2)
+	// pin a baseline first: a shared test database may carry this item's
+	// price from an earlier run, and the proof needs both prices distinct
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE web_catalog_items SET price = '50.00' WHERE id = $1`, item); err != nil {
+		t.Fatalf("set baseline price: %v", err)
 	}
 	cart := fmt.Sprintf(`{"restaurant":%q,"items":{%q:2}}`, restaurant, item)
 	first := doForm(t, server, http.MethodPost, "/cart/summary", "http://example.test",
@@ -450,8 +449,8 @@ func TestCartSummaryPricesComeFromCatalog(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("summary status = %d, want 200 (%s)", first.Code, first.Body.String())
 	}
-	if !strings.Contains(first.Body.String(), inrMoney(cents(price))) {
-		t.Fatalf("summary missing the catalog line total %q", cents(price))
+	if !strings.Contains(first.Body.String(), inrMoney("100.00")) {
+		t.Fatalf("summary missing the baseline line total")
 	}
 
 	if _, err := pool.Exec(context.Background(),
@@ -466,7 +465,7 @@ func TestCartSummaryPricesComeFromCatalog(t *testing.T) {
 	if !strings.Contains(second.Body.String(), inrMoney("222.22")) {
 		t.Fatalf("re-priced summary missing the new line total")
 	}
-	if strings.Contains(second.Body.String(), inrMoney(cents(price))) {
+	if strings.Contains(second.Body.String(), inrMoney("100.00")) {
 		t.Fatalf("re-priced summary still shows the old line total")
 	}
 }
@@ -503,7 +502,7 @@ func TestCheckoutPlacesOrderWithCatalogPrices(t *testing.T) {
 	var name string
 	var total string
 	err := pool.QueryRow(context.Background(),
-		`SELECT items->0->>'qty', items->0->>'price', items->0->>'name', total::text
+		`SELECT (items->0->>'qty')::int, items->0->>'price', items->0->>'name', total::text
                    FROM orders WHERE id = $1`, orderID).Scan(&qty, &itemPrice, &name, &total)
 	if err != nil {
 		t.Fatalf("load the placed order: %v", err)
