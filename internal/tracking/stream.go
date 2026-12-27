@@ -273,6 +273,9 @@ func (st *Stream) applyAssignment(ctx context.Context, riderID string) []Event {
 	}
 	st.lastRider = &id
 	st.order.AssignedRiderID = &id
+	// the carried route prices this event's ETA: without the load a
+	// batched order shows a solo ETA until the next periodic refresh
+	st.refreshRoute(ctx, st.order)
 	if err := st.sub.Add(ctx, riderChannel(id)); err != nil {
 		st.svc.log.Error("follow the assigned rider", "rider_id", id, "error", err)
 	}
