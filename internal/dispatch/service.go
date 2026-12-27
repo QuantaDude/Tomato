@@ -83,6 +83,8 @@ const surgeCacheTTL = 2 * time.Second
 
 type surgeEntry struct {
 	state surge.State
+	lat   float64
+	lng   float64
 	at    time.Time
 }
 
@@ -256,7 +258,7 @@ func (s *Service) surgeState(ctx context.Context, restaurantID uuid.UUID, lat, l
 
 	s.surgeMu.Lock()
 	prev, had := s.surgeCache[restaurantID]
-	s.surgeCache[restaurantID] = surgeEntry{state: state, at: time.Now()}
+	s.surgeCache[restaurantID] = surgeEntry{state: state, lat: lat, lng: lng, at: time.Now()}
 	s.surgeMu.Unlock()
 	// a stop only exists after a start: the first measurement of a
 	// quiet restaurant logs nothing at all (DECISIONS 88)
@@ -680,6 +682,27 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	for _, orderID := range waiting {
 		if err := s.enqueue.EnqueueDispatch(ctx, orderID.String()); err != nil {
 			s.log.Error("reconciler enqueue dispatch", "order_id", orderID, "error", err)
+		}
+	}
+
+	// a surge's stop must be observable without the restaurant
+	// dispatching again: re-measure every stale surging entry,
+	// so the transition log lands within the reconciler cadence
+	s.surgeMu.Lock()
+	stale := make([]uuid.UUID, 0, len(s.surgeCache))
+	points := make(map[uuid.UUID]surgeEntry, len(s.surgeCache))
+	for id, entry := range s.surgeCache {
+		if entry.state.Surge && time.Since(entry.at) >= surgeCacheTTL {
+			stale = append(stale, id)
+			points[id] = entry
+		}
+	}
+	s.surgeMu.Unlock()
+	for _, id := range stale {
+		entry := points[id]
+		if _, err := s.surgeState(ctx, id, entry.lat, entry.lng); err != nil {
+			s.log.Warn("reconciler re-measure surge",
+				"restaurant_id", id, "error", err)
 		}
 	}
 	return nil

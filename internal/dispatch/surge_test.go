@@ -446,3 +446,41 @@ func TestSurgeIgnoresSlotsTheBatchingRuleRejects(t *testing.T) {
 		t.Fatalf("offers = %+v, want one to the idle 7 km rider the widened ring reaches", offers)
 	}
 }
+
+// TestSurgeStopLogsWhenDemandEndsWithoutAnotherDispatch: the stop of a
+// started surge is observable from the reconciler alone — the restaurant
+// does not have to dispatch again for the line to appear.
+func TestSurgeStopLogsWhenDemandEndsWithoutAnotherDispatch(t *testing.T) {
+	env, logs := newSurgeEnv(t, 1, true)
+	restID := env.restaurant.ID
+
+	// five waiting orders: the surge starts
+	for i := 0; i < 5; i++ {
+		env.readyOrder(t, "surge-stop-"+uuid.NewString())
+	}
+	if _, err := env.service.surgeState(context.Background(), restID, 28.61, 77.20); err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge started") {
+		t.Fatalf("logs = %q, want a surge started line", got)
+	}
+
+	// demand disappears without another dispatch for this restaurant
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE orders SET status = 'CANCELLED' WHERE status = 'READY'`); err != nil {
+		t.Fatalf("cancel the waiting orders: %v", err)
+	}
+	env.service.surgeMu.Lock()
+	entry := env.service.surgeCache[restID]
+	entry.at = time.Now().Add(-surgeCacheTTL - time.Second)
+	env.service.surgeCache[restID] = entry
+	env.service.surgeMu.Unlock()
+
+	logs.Reset()
+	if err := env.service.Reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "surge stopped") {
+		t.Fatalf("logs after the reconciler = %q, want a surge stopped line", got)
+	}
+}
