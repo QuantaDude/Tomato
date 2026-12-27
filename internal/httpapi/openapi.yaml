@@ -11,8 +11,6 @@ info:
 servers:
   - url: https://roop-dev.space
     description: Production
-  - url: https://app.roop-dev.space
-    description: Production (the app subdomain host)
   - url: http://localhost:8080
     description: Local development
 security:
