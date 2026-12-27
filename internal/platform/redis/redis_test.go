@@ -33,10 +33,9 @@ func stallListener(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestClientHonoursContextDeadlinesOnStalledSockets pins the wiring the
-// rate limiter depends on: a command under a 200 ms context deadline
-// must return in about that time when the store accepts connections but
-// never replies, instead of waiting out the default read timeout.
+// TestClientHonoursContextDeadlinesOnStalledSockets pins the limiter's
+// wiring: a command under a 200 ms deadline must return in about that
+// time against a store that accepts connections but never replies.
 func TestClientHonoursContextDeadlinesOnStalledSockets(t *testing.T) {
 	client := NewClient(stallListener(t), "", 0)
 	t.Cleanup(func() { _ = client.Close() })

@@ -395,11 +395,9 @@ func TestSurgeStopIsLoggedOnlyAfterASurge(t *testing.T) {
 	}
 }
 
-// TestSurgeIgnoresSlotsTheBatchingRuleRejects: five near riders each hold
-// one order whose drop is far from the waiting drops, so their spare
-// slots are unusable supply — five waiting against five phantom slots
-// would read as served, no surge, and the idle rider past the normal
-// ring is never offered anything.
+// TestSurgeIgnoresSlotsTheBatchingRuleRejects: five near riders hold
+// far-drop orders, so their slots are phantom supply; five waiting
+// against five phantoms must still surge to the idle 7 km rider.
 func TestSurgeIgnoresSlotsTheBatchingRuleRejects(t *testing.T) {
 	env, _ := newSurgeEnv(t, 6, true)
 	kitchen := env.restaurant

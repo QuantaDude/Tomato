@@ -47,10 +47,8 @@ type State struct {
 }
 
 // MeasureInput names the point and the dispatch context the surge state
-// prices against: the normal search radius the rings reach today, the
-// max-wait cutoff that keeps stale orders out of "waiting", and the
-// batching hard rule's drop threshold — zero or negative means the rule
-// is off and every spare slot counts as supply.
+// prices against: the normal radius, the max-wait cutoff, and the
+// batching hard rule's drop threshold (<= 0: the rule is off).
 type MeasureInput struct {
 	Lat, Lng       float64
 	NormalRadiusKm float64
@@ -67,12 +65,9 @@ type heldDrop struct{ lat, lng float64 }
 // can actually serve it.
 type waitOrder struct{ restLat, restLng, dropLat, dropLng float64 }
 
-// Measure counts waiting READY orders inside the surge ring and free
-// slots inside the normal dispatch radius, then prices the search
-// radius (DECISIONS 81, 88): waiting > free and >= MinWaiting grows.
-// Free slots count only when the rider could take one of the waiting
-// orders: riders already holding a drop the hard rule would reject are
-// not supply today, exactly as the dispatch scan is gated.
+// Measure counts waiting READY orders inside the surge ring and usable
+// free slots inside the normal dispatch radius, then prices the radius
+// (81, 88): waiting > free and >= MinWaiting grows.
 func Measure(ctx context.Context, db *pgxpool.Pool, redis *goredis.Client, in MeasureInput, s Settings) (State, error) {
 	state := State{RadiusKm: in.NormalRadiusKm}
 	ringM := s.RingKm * 1000
@@ -164,11 +159,9 @@ func Measure(ctx context.Context, db *pgxpool.Pool, redis *goredis.Client, in Me
 	return state, nil
 }
 
-// servesAny reports whether the rider's spare slots could take at least
-// one of the waiting orders: with the hard rule on, every held drop must
-// sit within BatchDropM of that order's drop, the same test the offer
-// transaction applies (DECISIONS 89). An idle rider holds nothing and
-// always serves.
+// servesAny reports whether the rider could take at least one of the
+// waiting orders: every held drop within BatchDropM of that order's
+// drop, the offer transaction's own test (DECISIONS 89).
 func servesAny(drops []heldDrop, demand []waitOrder, batchDropM float64) bool {
 	if batchDropM <= 0 || len(drops) == 0 {
 		return true

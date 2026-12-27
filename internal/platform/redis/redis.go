@@ -8,10 +8,9 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// NewClient builds the shared client. ContextTimeoutEnabled is set so a
-// context deadline bounds a stalled store too: without it go-redis only
-// enforces the deadline on the dial, and a server that accepts connections
-// but never replies blocks the 200 ms rate-limiter window for seconds.
+// NewClient builds the shared client with ContextTimeoutEnabled: a
+// context deadline must bound a stalled store too, or a server that
+// accepts connections but never replies holds the limiter for seconds.
 func NewClient(addr, password string, db int) *goredis.Client {
 	return goredis.NewClient(&goredis.Options{
 		Addr:                  addr,

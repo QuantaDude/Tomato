@@ -19,9 +19,7 @@ import (
 )
 
 // routeEnv is the database-backed harness the route-loading tests need:
-// one schema, one restaurant, one rider, real orders. The stream unit
-// tests stay Postgres-free; these cannot, because the carried route is
-// a database read.
+// one schema, one restaurant, one rider, real orders.
 type routeEnv struct {
 	pool       *pgxpool.Pool
 	svc        *Service
@@ -30,8 +28,7 @@ type routeEnv struct {
 	rider      auth.Actor
 }
 
-// newRouteEnv opens a throwaway schema, applies the migrations and
-// provisions one customer, one restaurant and one rider.
+// newRouteEnv opens a throwaway schema and provisions the actors.
 func newRouteEnv(t *testing.T) *routeEnv {
 	t.Helper()
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
@@ -130,10 +127,8 @@ func (e *routeEnv) assign(t *testing.T, order orders.Order) {
 }
 
 // TestStreamAssignmentLoadsTheCarriedRoute (DECISIONS 82): the stream
-// opens on an unassigned order, the assignment arrives as a pub/sub
-// message, and the assigned event's ETA must already count the stops
-// the rider carries — a batched order otherwise shows a solo ETA until
-// the next periodic refresh.
+// opens on an unassigned order and the assignment arrives by pub/sub;
+// the event's ETA must already count the stops the rider carries.
 func TestStreamAssignmentLoadsTheCarriedRoute(t *testing.T) {
 	env := newRouteEnv(t)
 	ctx := context.Background()

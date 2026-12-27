@@ -84,10 +84,9 @@ func TestNilLimiterAllowsEverything(t *testing.T) {
 	}
 }
 
-// TestAllowFailsOpenFastWhenTheStoreStalls: a store that accepts the
-// connection but never replies is the outage the 200 ms window must bound
-// (DECISIONS 80). The client is built the way the API and web mains build
-// it, so the context deadline must reach the socket read.
+// TestAllowFailsOpenFastWhenTheStoreStalls: a store that accepts but
+// never replies is the outage the 200 ms window must bound (DECISIONS 80).
+// The client is built the way the API and web mains build it.
 func TestAllowFailsOpenFastWhenTheStoreStalls(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
