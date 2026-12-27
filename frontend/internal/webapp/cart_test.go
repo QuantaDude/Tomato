@@ -437,6 +437,18 @@ func TestCartSummaryPricesComeFromCatalog(t *testing.T) {
 	seedCatalogForTest(t, pool)
 	restaurant, item, _, _ := firstCatalogItem(t, pool)
 
+	// restore the item's price afterwards: the catalog tests read the
+	// seeded value, so a price left behind here fails their next run
+	var was string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT price::text FROM web_catalog_items WHERE id = $1`, item).Scan(&was); err != nil {
+		t.Fatalf("read baseline price: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`UPDATE web_catalog_items SET price = $1 WHERE id = $2`, was, item)
+	})
+
 	// pin a baseline first: a shared test database may carry this item's
 	// price from an earlier run, and the proof needs both prices distinct
 	if _, err := pool.Exec(context.Background(),
