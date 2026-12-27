@@ -73,7 +73,7 @@
       }
     }
     if (idx + 1 < samples.length &&
-        samples[idx + 1].t - want < want - samples[idx].t) {
+      samples[idx + 1].t - want < want - samples[idx].t) {
       idx = idx + 1;
     }
     return samples[idx];
@@ -379,23 +379,23 @@
 })();
 // a2
 (function () {
-	"use strict";
-	var search = document.getElementById("tbl-q");
-	if (search) {
-		search.addEventListener("keydown", function (event) {
-			if (event.key === "Escape") {
-				search.value = "";
-			}
-		});
-	}
-	var filter = document.getElementById("tbl-filter");
-	if (filter) {
-		filter.addEventListener("change", function (event) {
-			if (event.target && event.target.id === "tbl-status") {
-				filter.submit();
-			}
-		});
-	}
+  "use strict";
+  var search = document.getElementById("tbl-q");
+  if (search) {
+    search.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") {
+        search.value = "";
+      }
+    });
+  }
+  var filter = document.getElementById("tbl-filter");
+  if (filter) {
+    filter.addEventListener("change", function (event) {
+      if (event.target && event.target.id === "tbl-status") {
+        filter.submit();
+      }
+    });
+  }
 })();
 // A3 riders + fleet map
 (function () {
@@ -449,10 +449,10 @@
   /* ---- the map over CARTO's light pair ---- */
 
   var map = window.L.map("fmap");
-  window.L.tileLayer("https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png", {
+  window.L.tileLayer("https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png?key=cb1_5vt0_1_97afd4585125cbe68599abd2", {
     attribution: "© OpenStreetMap contributors © CARTO"
   }).addTo(map);
-  window.L.tileLayer("https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png")
+  window.L.tileLayer("https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png?key=cb1_5vt0_1_97afd4585125cbe68599abd2")
     .addTo(map);
 
   var restLayer = window.L.layerGroup().addTo(map);
@@ -482,8 +482,8 @@
   function riderIcon(short, deg) {
     return divIcon(
       '<span class="fmap-badge"><img class="fmap-scoot" src="' + SCOOTER +
-        '" alt="Rider ' + short +
-        '" style="transform:rotate(' + deg + 'deg)"></span>',
+      '" alt="Rider ' + short +
+      '" style="transform:rotate(' + deg + 'deg)"></span>',
       [30, 30]);
   }
 
